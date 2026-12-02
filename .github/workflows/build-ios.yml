@@ -1,0 +1,67 @@
+
+name: Build Open Grind iOS
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-ios:
+    runs-on: xcode-27
+    timeout-minutes: 180
+
+    steps:
+      - name: Select Xcode 27.0
+        run: |
+          sudo xcode-select -s /Applications/Xcode_27.0.app/Contents/Developer
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          uname -m
+          df -h
+
+      - name: Download Open Grind source
+        run: |
+          git clone https://git.opengrind.org/open-grind/open-grind.git source
+          cd source
+          git checkout 56367b2a1a554c474d06cb503ea054ad03904b5a
+          git submodule update --init --recursive
+          git rev-parse HEAD
+
+      - name: Install Nix
+        uses: cachix/install-nix-action@v31
+
+      - name: Install Bun
+        uses: oven-sh/setup-bun@v2
+
+      - name: Check build environment
+        run: |
+          nix --version
+          bun --version
+          xcodebuild -version
+          df -h
+
+      - name: Build Open Grind IPA
+        working-directory: source
+        run: |
+          bun run package:ios
+
+      - name: Collect IPA and checksum
+        run: |
+          mkdir -p output
+          cp source/src-tauri/target/release/artifacts/*.ipa output/
+          git -C source rev-parse HEAD > output/SOURCE_COMMIT.txt
+          cd output
+          shasum -a 256 *.ipa > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          ls -lh
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: Open-Grind-iOS
+          path: output/
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
