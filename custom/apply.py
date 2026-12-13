@@ -215,7 +215,7 @@ x = p.read_text()
 x = replace(x, "import { SvelteSet } from \"svelte/reactivity\";", "import { SvelteSet } from \"svelte/reactivity\";\nimport type { AlbumExpirationType } from \"#lib/model/messaging/albums.ts\";")
 x = replace(x, "\t\tshared,\n\t}: {", "\t\tshared,\n\t\texpirationType,\n\t}: {")
 x = replace(x, "\t\tshared: boolean;\n\t}): Promise<void>", "\t\tshared: boolean;\n\t\texpirationType?: AlbumExpirationType;\n\t}): Promise<void>")
-x = replace(x, "shareAlbum({ albumId, profileIds: [profileId] })", "shareAlbum({ albumId, profileIds: [profileId], ...(expirationType === undefined ? {} : { expirationType }) })")
+x = replace(x, "if (shared) await shareAlbum({ albumId, profileIds: [profileId] })", "if (shared) await shareAlbum({ albumId, profileIds: [profileId], ...(expirationType === undefined ? {} : { expirationType }) })")
 p.write_text(x)
 changed.append(p)
 
