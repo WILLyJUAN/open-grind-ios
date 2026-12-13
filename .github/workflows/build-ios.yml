@@ -43,6 +43,10 @@ jobs:
           python3 custom/apply.py source
           git -C source diff --check
           git -C source diff --stat
+          git -C source add -- src/lib/grid/grid-state.svelte.ts src/lib/grid/nearby.ts src/lib/grid/nearby.check.ts 'src/routes/(protected)/(navbar)/(root)/+page.svelte' 'src/routes/(protected)/(navbar)/(root)/Grid.svelte'
+          git -C source diff --cached --check
+          git -C source -c user.name='Custom build' -c user.email='custom-build@users.noreply.github.com' -c commit.gpgsign=false commit -m 'Apply custom nearby grid'
+          test -z "$(git -C source status --porcelain)"
           git -C source add -- src/lib/grid/grid-state.svelte.ts src/lib/grid/nearby.ts src/lib/grid/nearby.check.ts 'src/routes/(protected)/(navbar)/(root)/Grid.svelte' 'src/routes/(protected)/(navbar)/(root)/+page.svelte'
           git -C source -c user.name='Custom Build CI' -c user.email='ci@users.noreply.github.com' commit -m 'Apply custom nearby grid'
           test -z "$(git -C source status --porcelain)"
