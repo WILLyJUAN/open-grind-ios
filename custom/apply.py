@@ -407,3 +407,40 @@ x = replace(x, "<ConversationNavBarProfile profile={conversationState.profile} /
 p.write_text(x)
 changed.append(p)
 subprocess.run(['git','-C',str(ROOT),'add','--',*[str(p.relative_to(ROOT)) for p in changed]],check=True)
+
+# Local own-album revocation timers and foreground message-only notices.
+changed = []
+p = ROOT/"src/lib/chat/own-album-timers.ts"
+assert not p.exists(), str(p)
+p.write_text("import z from \"zod\";\nimport { getAlbumShares, unshareAlbum } from \"#lib/api/messaging/albums.ts\";\nimport { signedInProfileIdSnapshot } from \"#lib/api/current-session.ts\";\nimport { accountEpoch, isAccountEpochCurrent } from \"#lib/api/account-caches.ts\";\nimport { albumShares } from \"#lib/chat/album-shares.svelte.ts\";\nimport { toast } from \"svelte-sonner\";\n\nconst schema = z.array(z.object({albumId:z.number().int().positive(),profileId:z.number().int().positive(),due:z.number().finite().positive(),token:z.string()}));\ntype Timer = z.infer<typeof schema>[number];\nexport type LocalAlbumDuration = \"INDEFINITE\" | \"TEN_MINUTES\" | \"ONE_HOUR\" | \"ONE_DAY\";\nconst durations = {INDEFINITE:0,TEN_MINUTES:600000,ONE_HOUR:3600000,ONE_DAY:86400000};\nfunction key(owner:number){return \"open-grind:own-album-timers:v1:\"+owner;}\nfunction read(owner:number):Timer[]{const raw=localStorage.getItem(key(owner)); return raw===null?[]:schema.parse(JSON.parse(raw));}\nfunction write(owner:number,rows:Timer[]){localStorage.setItem(key(owner),JSON.stringify(rows));}\nfunction owner(){const id=signedInProfileIdSnapshot();if(id===null)throw new Error(\"Sign in first.\");return id;}\nexport function ensureTimerStorage(){const id=owner();write(id,read(id));}\nexport function setOwnAlbumTimer(albumId:number,profileId:number,duration:LocalAlbumDuration){\n const id=owner(),rows=read(id).filter(r=>r.albumId!==albumId||r.profileId!==profileId);\n const ms=durations[duration];if(ms)rows.push({albumId,profileId,due:Date.now()+ms,token:crypto.randomUUID()});\n write(id,rows);\n}\nexport function cancelOwnAlbumTimer(albumId:number,profileId:number){setOwnAlbumTimer(albumId,profileId,\"INDEFINITE\");}\nlet running=false;\nasync function check(){\n if(running||document.visibilityState!==\"visible\"||!navigator.onLine)return;\n const id=signedInProfileIdSnapshot();if(id===null)return;\n const epoch=accountEpoch();running=true;\n const active=()=>isAccountEpochCurrent(epoch)&&signedInProfileIdSnapshot()===id&&document.visibilityState===\"visible\";\n try{\n  for(const row of read(id).filter(r=>r.due<=Date.now()).slice(0,10)){\n   if(!active())break;\n   try{\n    const current=()=>active()&&read(id).some(r=>r.token===row.token);\n    const shares=await getAlbumShares(row.albumId);\n    if(!current())continue;\n    if(shares.profileIds.includes(row.profileId)){\n      await unshareAlbum({albumId:row.albumId,profileIds:[row.profileId]});\n      if(!current())continue;\n      albumShares.set({albumId:row.albumId,profileId:row.profileId,shared:false});\n    }\n    write(id,read(id).filter(r=>r.token!==row.token));\n   }catch{ /* Leave pending and retry when active again. */ }\n  }\n }catch{ /* Never guess a timer from invalid storage. */ }\n finally{running=false;}\n}\nexport function startOwnAlbumTimers(){\n const tick=()=>void check();\n const interval=window.setInterval(tick,15000);\n document.addEventListener(\"visibilitychange\",tick);window.addEventListener(\"online\",tick);window.addEventListener(\"focus\",tick);\n tick();return()=>{window.clearInterval(interval);document.removeEventListener(\"visibilitychange\",tick);window.removeEventListener(\"online\",tick);window.removeEventListener(\"focus\",tick);};\n}\nexport function warnTimerNotSaved(){toast.error(\"Album shared, but local timer was not saved. Revoke manually.\");}\n")
+changed.append(p)
+p = ROOT/"src/lib/chat/message-notices.ts"
+assert not p.exists(), str(p)
+p.write_text("import { toast } from \"svelte-sonner\";\nimport { goto } from \"$app/navigation\";\nimport { signedInProfileIdSnapshot } from \"#lib/api/current-session.ts\";\nimport { chatV1MessageSentEventSchema, ws } from \"#lib/ws.svelte.ts\";\nexport function startMessageNotices(){\n let stopped=false;const seen=new Set<string>();\n const sub=ws.on(\"chat.v1.message_sent\",chatV1MessageSentEventSchema,event=>{\n  const m=event.payload,id=signedInProfileIdSnapshot();\n  if(stopped||id===null||m.senderId===id||m.unsent||document.visibilityState!==\"visible\"||seen.has(m.messageId))return;\n  seen.add(m.messageId);if(seen.size>300){const first=seen.values().next().value;if(first!==undefined)seen.delete(first);}\n  if(location.pathname===\"/chat/\"+encodeURIComponent(m.conversationId))return;\n  toast.info(\"New message\",{action:{label:\"Open\",onClick:()=>{void goto(\"/chat/\"+encodeURIComponent(m.conversationId));}}});\n });\n return()=>{stopped=true;void sub.then(stop=>stop()).catch(()=>{});};\n}\n")
+changed.append(p)
+p = ROOT/"src/routes/(protected)/chat/[conversationId]/message-composer/attachments/albums/album-share-actions.svelte.ts"
+x = p.read_text()
+x = replace(x, "import type { AlbumExpirationType } from \"#lib/model/messaging/albums.ts\";", "import { ensureTimerStorage, setOwnAlbumTimer, cancelOwnAlbumTimer, warnTimerNotSaved, type LocalAlbumDuration } from \"#lib/chat/own-album-timers.ts\";")
+x = replace(x, "expirationType?: AlbumExpirationType;", "expirationType?: LocalAlbumDuration;")
+x = replace(x, "const wasShared =", "if (shared && expirationType && expirationType !== \"INDEFINITE\") ensureTimerStorage();\n\t\tconst wasShared =")
+x = replace(x, "if (shared) await shareAlbum({ albumId, profileIds: [profileId], ...(expirationType === undefined ? {} : { expirationType }) });\n\t\t\telse await unshareAlbum({ albumId, profileIds: [profileId] });", "if (shared) await shareAlbum({ albumId, profileIds: [profileId] });\n\t\t\telse await unshareAlbum({ albumId, profileIds: [profileId] });\n\t\t\ttry {\n\t\t\t\tif (shared) setOwnAlbumTimer(albumId,profileId,expirationType ?? \"INDEFINITE\");\n\t\t\t\telse cancelOwnAlbumTimer(albumId,profileId);\n\t\t\t} catch { if (shared && expirationType && expirationType !== \"INDEFINITE\") warnTimerNotSaved(); }")
+p.write_text(x)
+changed.append(p)
+
+p = ROOT/"src/routes/(protected)/chat/[conversationId]/message-composer/attachments/albums/ComposerAlbumsTab.svelte"
+x = p.read_text()
+x = replace(x, "import type { AlbumExpirationType, MyAlbum } from \"#lib/model/messaging/albums.ts\";", "import type { MyAlbum } from \"#lib/model/messaging/albums.ts\";\n\timport type { LocalAlbumDuration } from \"#lib/chat/own-album-timers.ts\";")
+x = replace(x, "$state<AlbumExpirationType>(\"INDEFINITE\")", "$state<LocalAlbumDuration>(\"INDEFINITE\")")
+x = replace(x, "\t\t\t<option value=\"ONCE\">One view</option>\n", "")
+x = replace(x, "Timer availability depends on your account. If rejected, no album is shared.", "Local timer: access is revoked while the app is open and online, or on the next launch. Not a guaranteed server expiry.")
+p.write_text(x)
+changed.append(p)
+
+p = ROOT/"src/routes/(protected)/+layout.svelte"
+x = p.read_text()
+x = replace(x, "import { onMount } from \"svelte\";", "import { onMount } from \"svelte\";\n\timport { startOwnAlbumTimers } from \"#lib/chat/own-album-timers.ts\";\n\timport { startMessageNotices } from \"#lib/chat/message-notices.ts\";")
+x = replace(x, "$effect(() => startOnlineHeartbeat());", "$effect(() => startOnlineHeartbeat());\n\tonMount(startOwnAlbumTimers);\n\tonMount(startMessageNotices);")
+p.write_text(x)
+changed.append(p)
+
+subprocess.run(['git','-C',str(ROOT),'add','--',*[str(p.relative_to(ROOT)) for p in changed]],check=True)
