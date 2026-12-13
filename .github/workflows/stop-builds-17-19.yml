@@ -1,0 +1,37 @@
+name: Stop obsolete builds 17 and 19
+on:
+  push:
+    branches: [custom/nearby-grid]
+    paths: ['.github/workflows/stop-builds-17-19.yml']
+permissions:
+  actions: write
+  contents: read
+jobs:
+  stop:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Cancel only the two verified obsolete runs
+        shell: bash
+        run: |
+          set -euo pipefail
+          stop_run() {
+            local id="$1" number="$2" sha="$3" status
+            test "$(gh api "repos/$GH_REPO/actions/runs/$id" --jq .head_sha)" = "$sha"
+            test "$(gh api "repos/$GH_REPO/actions/runs/$id" --jq .head_branch)" = "custom/nearby-grid"
+            test "$(gh api "repos/$GH_REPO/actions/runs/$id" --jq .run_number)" = "$number"
+            status=$(gh api "repos/$GH_REPO/actions/runs/$id" --jq .status)
+            if [ "$status" = completed ]; then
+              echo "Build $number already completed."
+              return 0
+            fi
+            if ! gh api --method POST "repos/$GH_REPO/actions/runs/$id/cancel"; then
+              test "$(gh api "repos/$GH_REPO/actions/runs/$id" --jq .status)" = completed
+            fi
+            echo "Cancellation requested for build $number."
+          }
+          stop_run 49160531764 17 7084b3562f342c2701aaa221a6ac87dc3fde6961
+          stop_run 49163475511 19 905f3753481abaa9a8c766a43aba5ca38edc01a1
