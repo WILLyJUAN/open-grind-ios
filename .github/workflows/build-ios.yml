@@ -21,12 +21,16 @@ jobs:
     steps:
       - name: Checkout custom build files
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Select Xcode 27.0
         run: |
           sudo xcode-select -s /Applications/Xcode_27.0.app/Contents/Developer
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-version
+          xcodebuild -version | grep -Fx 'Build version 27A266a'
+          test "$(xcrun --sdk iphoneos --show-sdk-build-version)" = '24A430'
           uname -m
           df -h
 
@@ -47,9 +51,6 @@ jobs:
           git -C source diff --cached --check
           git -C source -c user.name='Custom build' -c user.email='custom-build@users.noreply.github.com' -c commit.gpgsign=false commit -m 'Apply custom nearby grid'
           test -z "$(git -C source status --porcelain)"
-          git -C source add -- src/lib/grid/grid-state.svelte.ts src/lib/grid/nearby.ts src/lib/grid/nearby.check.ts 'src/routes/(protected)/(navbar)/(root)/Grid.svelte' 'src/routes/(protected)/(navbar)/(root)/+page.svelte'
-          git -C source -c user.name='Custom Build CI' -c user.email='ci@users.noreply.github.com' commit -m 'Apply custom nearby grid'
-          test -z "$(git -C source status --porcelain)"
 
       - name: Install Nix
         uses: cachix/install-nix-action@v31
@@ -67,6 +68,15 @@ jobs:
           xcodebuild -version
           df -h
 
+      - name: Frontend preflight (types and translations)
+        working-directory: source
+        run: |
+          bun install --frozen-lockfile --ignore-scripts
+          bun run check
+          bun run check:i18n-release
+          git diff --exit-code
+          test -z "$(git status --porcelain)"
+
       - name: Build Open Grind Custom IPA
         working-directory: source
         run: |
@@ -75,7 +85,11 @@ jobs:
       - name: Collect IPA and checksum
         run: |
           mkdir -p output
-          cp source/src-tauri/target/release/artifacts/*.ipa output/
+          shopt -s nullglob
+          ipas=(source/src-tauri/target/release/artifacts/*.ipa)
+          test "${#ipas[@]}" -eq 1
+          unzip -tq "${ipas[0]}"
+          cp "${ipas[0]}" output/
           git -C source rev-parse HEAD^ > output/SOURCE_COMMIT.txt
           git -C source rev-parse HEAD > output/PATCHED_SOURCE_COMMIT.txt
           git rev-parse HEAD > output/CUSTOM_BUILD_COMMIT.txt
@@ -83,6 +97,7 @@ jobs:
           cp custom/nearby.ts custom/nearby.check.ts output/
           cd output
           shasum -a 256 *.ipa > SHA256SUMS.txt
+          shasum -a 256 -c SHA256SUMS.txt
           cat SHA256SUMS.txt
           ls -lh
 
