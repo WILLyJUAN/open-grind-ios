@@ -164,3 +164,113 @@ lightbox = ROOT/"src/lib/components/album/album-lightbox.ts"
 lightbox.write_text(replace(lightbox.read_text(), 'const album = await getAlbumContent(albumId);', 'const album = await getAlbumContent(albumId);\n\tif (!album.albumViewable) throw new Error("Album is no longer available");'))
 subprocess.run(['git','-C',str(ROOT),'add','--',str(route.relative_to(ROOT)),str(header.relative_to(ROOT)),str(lightbox.relative_to(ROOT))],check=True)
 print('Added Received Albums gallery with access checks and chat links.')
+
+# v2.1–v2.4 incremental improvements, pinned source only.
+changed = []
+p = ROOT/"src/lib/grid/smart-nearby.ts"
+assert not p.exists(), str(p)
+p.parent.mkdir(parents=True, exist_ok=True)
+p.write_text("import { knownDistance, sortNearest, type NearbyProfile } from \"./nearby\";\nexport type NearbyMode = \"smart\" | \"nearest\" | \"standard\";\nexport function sortNearby<T extends NearbyProfile>(items: readonly T[], mode: NearbyMode): T[] {\n\tif (mode === \"standard\") return [...items];\n\tif (mode === \"nearest\") return sortNearest(items);\n\tconst known = sortNearest(items.filter(item => knownDistance(item) !== null));\n\tlet i = 0;\n\treturn items.map(item => knownDistance(item) === null ? item : known[i++]!);\n}\nexport function keepNearby<T extends NearbyProfile>(previous: readonly T[], refreshed: readonly T[], mode: NearbyMode): T[] {\n\tif (mode === \"standard\") return [...refreshed];\n\tconst byId = new Map(refreshed.map(item => [item.id,item]));\n\tconst result: T[] = [];\n\tfor (const old of previous) {\n\t\tconst current = byId.get(old.id);\n\t\tif (current !== undefined) { result.push(current); byId.delete(old.id); }\n\t}\n\treturn [...result,...sortNearby([...byId.values()],mode)];\n}\n")
+changed.append(p)
+
+p = ROOT/"src/lib/grid/smart-nearby.test.ts"
+assert not p.exists(), str(p)
+p.parent.mkdir(parents=True, exist_ok=True)
+p.write_text("import { describe, expect, it } from \"vitest\";\nimport { sortNearby, keepNearby } from \"./smart-nearby\";\nimport type { NearbyProfile } from \"./nearby\";\nconst p = (id: number, distance: number | null): NearbyProfile => ({id, type:\"rendered\",distance});\nconst items = [p(1,500),p(2,null),p(3,10),{id:4,type:\"lazy\"} as NearbyProfile,p(5,0)];\nconst ids = (a: NearbyProfile[]) => a.map(x=>x.id);\ndescribe(\"smart nearby\",()=>{\n\tit(\"keeps unknown and lazy slots\",()=>expect(ids(sortNearby(items,\"smart\"))).toEqual([5,2,3,4,1]));\n\tit(\"preserves standard order\",()=>expect(ids(sortNearby(items,\"standard\"))).toEqual([1,2,3,4,5]));\n\tit(\"puts unknown last in nearest mode\",()=>expect(ids(sortNearby(items,\"nearest\"))).toEqual([5,3,1,2,4]));\n\tit(\"preserves existing entries during auto refresh\",()=>expect(ids(keepNearby([p(1,500)],[p(2,null),p(3,10),p(1,1)],\"smart\"))).toEqual([1,2,3]));\n});\n")
+changed.append(p)
+
+p = ROOT/"src/lib/chat/opened-albums.ts"
+assert not p.exists(), str(p)
+p.parent.mkdir(parents=True, exist_ok=True)
+p.write_text("import { registerAccountCache } from \"#lib/api/account-caches.ts\";\nexport type OpenedAlbum = { albumId:number; conversationId:string; messageId:string; sender:string; timestamp:number; status:\"available\"|\"unavailable\"|\"unknown\" };\nconst opened = new Map<string, OpenedAlbum>();\nregisterAccountCache({ reset: () => opened.clear() });\nexport function rememberOpenedAlbum(entry: OpenedAlbum) {\n\tconst key = entry.conversationId + \":\" + entry.albumId;\n\topened.delete(key);\n\topened.set(key, {...entry,status:\"unknown\"});\n\twhile (opened.size > 1000) { const first=opened.keys().next().value; if (first === undefined) break; opened.delete(first); }\n}\nexport function openedAlbums(): OpenedAlbum[] { return [...opened.values()]; }\n")
+changed.append(p)
+
+p = ROOT/"src/routes/(protected)/(navbar)/message-search/+page.svelte"
+assert not p.exists(), str(p)
+p.parent.mkdir(parents=True, exist_ok=True)
+p.write_text("<script lang=\"ts\">\n\timport { onDestroy } from \"svelte\";\n\timport { accountEpoch, isAccountEpochCurrent } from \"#lib/api/account-caches.ts\";\n\timport { getConversations } from \"#lib/api/messaging/conversations.ts\";\n\timport { getConversationMessages } from \"#lib/api/messaging/messages.ts\";\n\timport PageTitle from \"#lib/components/shared/PageTitle.svelte\";\n\ttype Chat = { id:string; name:string };\n\ttype Hit = { id:string; text:string; time:number };\n\tlet chats = $state<Chat[]>([]);\n\tlet hits = $state<Hit[]>([]);\n\tlet query = $state(\"\");\n\tlet activeQuery = $state(\"\");\n\tlet selected = $state(\"\");\n\tlet activeChat = $state(\"\");\n\tlet nextPage = $state<number|null>(1);\n\tlet cursor = $state<string|undefined>();\n\tlet ended = $state(false);\n\tlet busy = $state(false);\n\tlet status = $state(\"\");\n\tlet destroyed = false;\n\tconst epoch = accountEpoch();\n\tconst alive = () => !destroyed && isAccountEpochCurrent(epoch);\n\tonDestroy(()=>{destroyed=true;});\n\tasync function loadChats() {\n\t\tif (busy || nextPage === null) return;\n\t\tbusy = true; status=\"\";\n\t\ttry {\n\t\t\tconst response = await getConversations({page:nextPage});\n\t\t\tif (!alive()) return;\n\t\t\tconst existing = new Set(chats.map(c=>c.id));\n\t\t\tchats = [...chats,...response.entries.filter(c=>!existing.has(c.data.conversationId)).map(c=>({id:c.data.conversationId,name:c.data.name||\"Profile\"}))];\n\t\t\tnextPage = response.nextPage === nextPage ? null : response.nextPage;\n\t\t} catch { if (alive()) status=\"Could not load chats.\"; }\n\t\tfinally { if (alive()) busy=false; }\n\t}\n\tasync function search(more=false) {\n\t\tif (busy || !selected || !query.trim()) return;\n\t\tif (!more) { hits=[];cursor=undefined;ended=false;activeQuery=query.trim();activeChat=selected; }\n\t\tif (ended || selected!==activeChat || query.trim()!==activeQuery) return;\n\t\tbusy=true;status=\"\";\n\t\ttry {\n\t\t\tconst result=await getConversationMessages({conversationId:activeChat,...(cursor===undefined?{}:{pageKey:cursor})});\n\t\t\tif (!alive()) return;\n\t\t\tconst q=activeQuery.toLowerCase();\n\t\t\tconst existing=new Set(hits.map(h=>h.id));\n\t\t\tconst fresh:Hit[]=[];\n\t\t\tfor (const m of result.messages) {\n\t\t\t\tif (m.unsent || m.type!==\"Text\" || existing.has(m.messageId) || !m.body.text.toLowerCase().includes(q)) continue;\n\t\t\t\tfresh.push({id:m.messageId,text:m.body.text,time:m.timestamp});\n\t\t\t}\n\t\t\thits=[...hits,...fresh];\n\t\t\tconst next=result.messages.at(-1)?.messageId;\n\t\t\tended=next===undefined||next===cursor;cursor=next;\n\t\t\tstatus=hits.length+\" matches in scanned pages\";\n\t\t} catch { if (alive()) status=\"Could not search this page.\"; }\n\t\tfinally { if (alive()) busy=false; }\n\t}\n</script>\n<PageTitle page=\"Search messages\"/>\n<main class=\"mx-auto flex w-full max-w-3xl flex-col gap-3 px-4 pt-3 pb-nav-clear\">\n\t<div class=\"flex justify-between\"><h1 class=\"text-xl font-semibold\">Search messages</h1><a href=\"/chat\" class=\"rounded-full bg-secondary px-3 py-2 text-sm\">Inbox</a></div>\n\t<button type=\"button\" class=\"rounded-full bg-secondary px-3 py-2\" disabled={busy || nextPage===null} onclick={()=>void loadChats()}>Load more chats</button>\n\t<select aria-label=\"Chat\" class=\"rounded-lg bg-secondary p-3\" bind:value={selected} disabled={busy}><option value=\"\">Select a conversation</option>{#each chats as c (c.id)}<option value={c.id}>{c.name}</option>{/each}</select>\n\t<input aria-label=\"Search text\" class=\"rounded-lg bg-secondary p-3\" placeholder=\"Enter text\" bind:value={query} disabled={busy}/>\n\t<div class=\"flex gap-2\"><button type=\"button\" class=\"flex-1 rounded-full bg-primary p-2 text-primary-foreground\" disabled={busy||!selected||!query.trim()} onclick={()=>void search()}>Search</button><button type=\"button\" class=\"flex-1 rounded-full bg-secondary p-2\" disabled={busy||ended||selected!==activeChat||query.trim()!==activeQuery||!activeQuery} onclick={()=>void search(true)}>Older messages</button></div>\n\t<p role=\"status\" class=\"text-sm text-muted-foreground\">{status}</p>\n\t{#each hits as hit (hit.id)}<div class=\"rounded-xl bg-secondary/50 p-3\"><p class=\"break-words\">{hit.text}</p><p class=\"text-xs text-muted-foreground\">{new Date(hit.time).toLocaleString()}</p><a class=\"text-sm underline\" href={\"/chat/\"+encodeURIComponent(activeChat)}>Open chat</a></div>{/each}\n</main>\n")
+changed.append(p)
+p = ROOT/"src/lib/grid/grid-state.svelte.ts"
+x = p.read_text()
+x = replace(x, "import { filterNearby, preserveOrder, sortNearest } from \"./nearby.ts\";", "import { filterNearby } from \"./nearby.ts\";\nimport { keepNearby, sortNearby, type NearbyMode } from \"./smart-nearby\";")
+x = replace(x, "nearbySort = $state(true);", "nearbySort = $state<NearbyMode>(\"smart\");")
+x = replace(x, "{ nearest: boolean; radius: number | null; unknown: boolean }", "{ nearest: NearbyMode; radius: number | null; unknown: boolean }")
+x = replace(x, "setNearbySort(enabled: boolean): void {\n\t\tif (this.nearbySort === enabled) return;\n\t\tthis.nearbySort = enabled;\n\t\tif (enabled) this.items = sortNearest(this.items);\n\t\telse this.retry();", "setNearbySort(enabled: NearbyMode): void {\n\t\tif (this.nearbySort === enabled) return;\n\t\tthis.nearbySort = enabled;\n\t\tthis.retry();")
+x = replace(x, "this.nearbySort = true;", "this.nearbySort = \"smart\";")
+x = replace(x, "(this.nearbySort ? sortNearest(newItems) : newItems)", "sortNearby(newItems, this.nearbySort)")
+x = replace(x, "!this.nearbySort ? refreshedItems :\n\t\t\t\topts?.automatic && geohash === requestedGeohash\n\t\t\t\t\t? preserveOrder(this.items, refreshedItems)\n\t\t\t\t\t: sortNearest(refreshedItems);", "opts?.automatic && geohash === requestedGeohash\n\t\t\t\t\t? keepNearby(this.items, refreshedItems, this.nearbySort)\n\t\t\t\t\t: sortNearby(refreshedItems, this.nearbySort);")
+p.write_text(x)
+changed.append(p)
+
+p = ROOT/"src/routes/(protected)/(navbar)/(root)/GridFilters.svelte"
+x = p.read_text()
+x = replace(x, "<option value={true}>Nearest first</option>\n\t\t\t\t<option value={false}>Standard</option>", "<option value={\"smart\"}>Smart Nearby</option>\n\t\t\t\t<option value={\"nearest\"}>Nearest first</option>\n\t\t\t\t<option value={\"standard\"}>Standard</option>")
+x = replace(x, "Uses reported distances for loaded profiles only.", "Smart Nearby keeps unknown distances in their original positions. Only reported distances are sorted.")
+x = replace(x, "\t\t\t<Button\n\t\t\t\ttype=\"submit\"", "\t\t\t<Button variant=\"outline\" onclick={() => { gridState.filters.resetFilters(); gridState.applyNearbyOptions({ nearest: \"smart\", radius: null, unknown: true }); open = false; }}>Reset all</Button>\n\t\t\t<Button\n\t\t\t\ttype=\"submit\"")
+p.write_text(x)
+changed.append(p)
+
+p = ROOT/"src/routes/(protected)/chat/[conversationId]/message-composer/attachments/albums/album-share-actions.svelte.ts"
+x = p.read_text()
+x = replace(x, "import { SvelteSet } from \"svelte/reactivity\";", "import { SvelteSet } from \"svelte/reactivity\";\nimport type { AlbumExpirationType } from \"#lib/model/messaging/albums.ts\";")
+x = replace(x, "\t\tshared,\n\t}: {", "\t\tshared,\n\t\texpirationType,\n\t}: {")
+x = replace(x, "\t\tshared: boolean;\n\t}): Promise<void>", "\t\tshared: boolean;\n\t\texpirationType?: AlbumExpirationType;\n\t}): Promise<void>")
+x = replace(x, "shareAlbum({ albumId, profileIds: [profileId] })", "shareAlbum({ albumId, profileIds: [profileId], ...(expirationType === undefined ? {} : { expirationType }) })")
+p.write_text(x)
+changed.append(p)
+
+p = ROOT/"src/routes/(protected)/chat/[conversationId]/message-composer/attachments/albums/ComposerAlbumsTab.svelte"
+x = p.read_text()
+x = replace(x, "import type { MyAlbum }", "import type { AlbumExpirationType, MyAlbum }")
+x = replace(x, "let pendingUnshares = $state(0);", "let pendingUnshares = $state(0);\n\tlet expirationType = $state<AlbumExpirationType>(\"INDEFINITE\");")
+x = replace(x, ".update({ albumId, profileId, shared: true })", ".update({ albumId, profileId, shared: true, expirationType })")
+x = replace(x, "<MediaGrid\n", "{#if mode === \"sharing\"}\n\t<label class=\"flex items-center justify-between gap-2 px-4 py-2 text-sm\">Album access duration\n\t\t<select class=\"rounded-full bg-secondary px-3 py-2\" bind:value={expirationType}>\n\t\t\t<option value=\"INDEFINITE\">Until revoked</option>\n\t\t\t<option value=\"ONCE\">One view</option>\n\t\t\t<option value=\"TEN_MINUTES\">10 minutes</option>\n\t\t\t<option value=\"ONE_HOUR\">1 hour</option>\n\t\t\t<option value=\"ONE_DAY\">24 hours</option>\n\t\t</select>\n\t</label>\n\t<p class=\"px-4 text-xs text-muted-foreground\">Timer availability depends on your account. If rejected, no album is shared.</p>\n{/if}\n<MediaGrid\n")
+p.write_text(x)
+changed.append(p)
+
+p = ROOT/"src/lib/components/album/AlbumPreview.svelte"
+x = p.read_text()
+x = replace(x, "\t\tonexpired,\n", "\t\tonexpired,\n\t\tonopened,\n")
+x = replace(x, "\t\tonexpired?: () => Promise<void>;", "\t\tonexpired?: () => Promise<void>;\n\t\tonopened?: () => void;")
+x = replace(x, "if (controller.signal.aborted) return;\n\t\t\t\tpreview =\n", "if (controller.signal.aborted) return;\n\t\t\t\tif (slides.length > 0) onopened?.();\n\t\t\t\tpreview =\n")
+p.write_text(x)
+changed.append(p)
+
+p = ROOT/"src/routes/(protected)/chat/[conversationId]/messages/message/AlbumMessage.svelte"
+x = p.read_text()
+x = replace(x, "import AlbumPreview from", "import { rememberOpenedAlbum } from \"#lib/chat/opened-albums\";\n\timport { getConversationState } from \"../../conversation-state.svelte\";\n\timport type { ApiResponseMessage } from \"#lib/model/messaging/messages.ts\";\n\timport AlbumPreview from")
+x = replace(x, "let { message }: { message: AlbumMessage[\"body\"] } = $props();", "let { message, original }: { message: AlbumMessage[\"body\"]; original?: ApiResponseMessage } = $props();\n\tconst conversationState = getConversationState();")
+x = replace(x, "\t\tonexpired={renewMedia}", "\t\tonexpired={renewMedia}\n\t\tonopened={() => { if (original && !album.isOurAlbum && !original.unsent) rememberOpenedAlbum({ albumId: message.albumId, conversationId: original.conversationId, messageId: original.messageId, timestamp: original.timestamp, sender: conversationState().profile?.name || \"Profile\", status: \"unknown\" }); }}")
+p.write_text(x)
+changed.append(p)
+
+p = ROOT/"src/routes/(protected)/chat/[conversationId]/messages/message/Message.svelte"
+x = p.read_text()
+x = replace(x, "<AlbumMessage message={message.body} />", "<AlbumMessage message={message.body} original={message} />")
+p.write_text(x)
+changed.append(p)
+
+p = ROOT/"src/routes/(protected)/chat/[conversationId]/messages/message/album-message.svelte.ts"
+x = p.read_text()
+x = replace(x, "if (this.#peerProfileId === null) return viewable;", "if (!this.isOurAlbum || this.#peerProfileId === null) return viewable;")
+p.write_text(x)
+changed.append(p)
+
+p = ROOT/"src/routes/(protected)/(navbar)/received-albums/+page.svelte"
+x = p.read_text()
+x = replace(x, "import { getConversations }", "import { openedAlbums, rememberOpenedAlbum } from \"#lib/chat/opened-albums\";\n\timport { getConversations }")
+x = replace(x, "let entries = $state<Entry[]>([]);", "let entries = $state<Entry[]>(openedAlbums());")
+x = replace(x, "mark(entry,\"available\");", "mark(entry,\"available\");\n\t\t\trememberOpenedAlbum(entry);")
+x = replace(x, "No permanent media copies are saved.", "Recently opened albums appear here automatically during this session. Media uses the existing bounded in-memory cache; access is checked before viewing.")
+x = replace(x, "pb-8\">", "pb-nav-clear\">")
+p.write_text(x)
+changed.append(p)
+
+p = ROOT/"src/routes/(protected)/chat/+layout@(protected).svelte"
+x = p.read_text()
+x = replace(x, "<ConversationsList {covered} filtersLocked={uncovering} />", "<div class=\"flex gap-2 px-4 pt-2 text-sm\"><a class=\"rounded-full bg-secondary px-3 py-2\" href=\"/received-albums\">Albums</a><a class=\"rounded-full bg-secondary px-3 py-2\" href=\"/message-search\">Search messages</a></div>\n\t\t\t\t\t<ConversationsList {covered} filtersLocked={uncovering} />")
+p.write_text(x)
+changed.append(p)
+
+subprocess.run(['git','-C',str(ROOT),'add','--',*[str(p.relative_to(ROOT)) for p in changed]],check=True)
+print('Added smart nearby, album history, timer selector and message search.')
