@@ -1,7 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
 
 import type { AlbumContentResponse } from "#lib/api/messaging/albums.ts";
-import type { ApiResponseMessage } from "#lib/model/messaging/messages.ts";
+import {
+	apiResponseMessageSchema,
+	type ApiResponseMessage,
+} from "#lib/model/messaging/messages.ts";
 import { albumMediaUrl, persistentOwner } from "./album-cache.ts";
 
 vi.mock("#lib/api/current-session.ts", () => ({
@@ -42,7 +45,7 @@ describe("received album cache", () => {
 				{ expiresAt: 9999999999999 },
 				{ viewableUntil: 9999999999999 },
 				{ isViewable: false },
-				{ expirationType: null },
+				{ expirationType: "UNKNOWN" },
 				{ expirationType: "ONCE" },
 				{ expirationType: "ONE_DAY" },
 				{ ownerProfileId: 42 },
@@ -58,6 +61,14 @@ describe("received album cache", () => {
 			expect(albumMediaUrl(src, album, { ...item, contentType }, 5)).toBe(
 				src + "?album=42.5.8.15",
 			);
+			expect(
+				albumMediaUrl(
+					src,
+					album,
+					{ ...item, contentType, remainingViews: -1 },
+					5,
+				),
+			).toBe(src + "?album=42.5.8.15");
 		}
 		expect(albumMediaUrl(src, album, item)).toBe(src);
 		expect(albumMediaUrl(src, album, item, 6)).toBe(src);
@@ -69,6 +80,7 @@ describe("received album cache", () => {
 			{ url: "" },
 			{ remainingViews: 1 },
 			{ remainingViews: 0 },
+			{ remainingViews: -2 },
 		]) {
 			expect(albumMediaUrl(src, album, { ...item, ...change }, 5)).toBe(src);
 		}
@@ -84,6 +96,10 @@ import {
 } from "./opened-albums.ts";
 
 const native = vi.hoisted(() => ({ invoke: vi.fn() }));
+const api = vi.hoisted(() => ({ getAlbumContent: vi.fn() }));
+vi.mock("#lib/api/messaging/albums.ts", () => api);
+vi.mock("#lib/util/photoswipe/index.ts", () => ({}));
+vi.mock("#lib/util/photoswipe/reply.ts", () => ({}));
 vi.mock("@tauri-apps/api/core", () => ({
 	invoke: native.invoke,
 	convertFileSrc: (path: string, scheme: string) =>
@@ -91,6 +107,77 @@ vi.mock("@tauri-apps/api/core", () => ({
 }));
 
 describe("device gallery", () => {
+	it("marks received photos even after the viewer renews an expired URL", async () => {
+		const { loadAlbumSlides, albumPhotoRenewal } =
+			await import("#lib/components/album/album-lightbox.ts");
+		const photo = { ...item, remainingViews: -1, coverUrl: null };
+		api.getAlbumContent
+			.mockResolvedValueOnce({ ...album, content: [photo] })
+			.mockResolvedValueOnce({
+				...album,
+				content: [{ ...photo, url: photo.url + "?renewed" }],
+			});
+		const slides = await loadAlbumSlides(8, 5);
+		const items = slides.map(({ url }) => ({ src: url }));
+		const original = items[0]?.src;
+		expect(original).toMatch(/\?album=42\.5\.8\.15$/);
+		native.invoke.mockResolvedValueOnce({
+			kind: "status",
+			status: 403,
+			host: "example.invalid",
+			phase: null,
+			signatureExpired: true,
+		});
+		const renew = albumPhotoRenewal({
+			albumId: 8,
+			slides,
+			items,
+			cacheOwner: 5,
+		});
+		await renew({ index: 0, refresh: vi.fn() });
+		expect(items[0]?.src).not.toBe(original);
+		expect(items[0]?.src).toMatch(/\?album=42\.5\.8\.15$/);
+		native.invoke.mockClear();
+	});
+
+	it.each([
+		[null, true],
+		[undefined, true],
+		["INDEFINITE", true],
+		["ONCE", false],
+		["ONE_DAY", false],
+		["UNRECOGNIZED_LIMIT", false],
+	] as const)(
+		"handles expirationType %s from the message API",
+		(expirationType, eligible) => {
+			clearOpenedAlbums();
+			const share = apiResponseMessageSchema.parse({
+				...message,
+				conversationId: "thread",
+				messageId: "share",
+				timestamp: 1710000000000,
+				body: {
+					...body,
+					expirationType,
+					albumId: 8,
+					hasUnseenContent: false,
+					coverUrl: null,
+					hasVideo: false,
+					hasPhoto: true,
+				},
+			});
+			rememberShares([share], "User");
+			expect(openedAlbums()).toHaveLength(1);
+			expect(openedAlbums()[0]?.cacheOwner).toBe(eligible ? 5 : undefined);
+			const restored = apiResponseMessageSchema.parse(
+				JSON.parse(JSON.stringify(share)),
+			);
+			expect(albumMediaUrl(src, album, item, persistentOwner(restored))).toBe(
+				eligible ? src + "?album=42.5.8.15" : src,
+			);
+		},
+	);
+
 	it("groups only complete local files for this account, without album API calls", async () => {
 		const file = {
 			profile: 42,

@@ -4,7 +4,8 @@ import type { ApiResponseMessage } from "#lib/model/messaging/messages.ts";
 import { currentPlatform } from "#lib/platform/os.ts";
 
 // Only an ordinary, indefinite incoming share can opt into persistence.
-// Older ordinary shares omit expirationType. Unknown values parse as null.
+// Ordinary shares may omit expirationType or send null. Unrecognized
+// restrictions are kept distinct by the message decoder.
 export function persistentOwner(
 	message?: ApiResponseMessage,
 ): number | undefined {
@@ -21,7 +22,7 @@ export function persistentOwner(
 		!body.isViewable ||
 		body.expiresAt !== null ||
 		body.viewableUntil != null ||
-		(body.expirationType !== undefined && body.expirationType !== "INDEFINITE")
+		(body.expirationType != null && body.expirationType !== "INDEFINITE")
 	)
 		return;
 	return owner;
@@ -47,7 +48,8 @@ export function albumMediaUrl(
 		album.profileId !== owner ||
 		!album.albumViewable ||
 		item.processing ||
-		item.remainingViews !== undefined ||
+		// Received content can use -1 where our own content omits the counter.
+		(item.remainingViews !== undefined && item.remainingViews !== -1) ||
 		!item.url.startsWith("https://") ||
 		!/^(image|video)\//.test(item.contentType)
 	)

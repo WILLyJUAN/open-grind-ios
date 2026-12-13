@@ -447,15 +447,31 @@ def patch_album(path, *edits):
     changed.append(target)
 
 
+# Preserve an explicit null while keeping unknown restrictions ineligible,
+# even when a parsed message is serialized and then parsed a second time.
+patch_album("src/lib/model/messaging/albums.ts",
+    ("import { knownValueOrNull }", "import { knownValueOr }"),
+    ("expirationType: knownValueOrNull({\n\t\tvalue: albumExpirationTypeSchema,",
+     """expirationType: knownValueOr({
+		value: albumExpirationTypeSchema.or(z.literal("UNKNOWN")).nullable(),
+		fallback: "UNKNOWN","""))
+
 patch_album("src/lib/components/album/AlbumPreview.svelte",
     ("\t\tonexpired,\n", "\t\tonexpired,\n\t\tcacheOwner,\n"),
     ("onexpired?: () => Promise<void>;", "onexpired?: () => Promise<void>;\n\t\tcacheOwner?: number;"),
+    ("openAlbumLightbox({\n\t\t\talbumId,", "openAlbumLightbox({\n\t\t\talbumId,\n\t\t\tcacheOwner,"),
     ("loadAlbumSlides(albumId)", """const loading = cacheOwner === undefined
 			? loadAlbumSlides(albumId)
 			: loadAlbumSlides(albumId, cacheOwner);
 		loading"""))
 
 patch_album("src/lib/components/album/album-lightbox.ts",
+    ("function openAlbumLightbox({\n\talbumId,", "function openAlbumLightbox({\n\talbumId,\n\tcacheOwner,"),
+    ("albumContentId?: number;", "albumContentId?: number;\n\tcacheOwner?: number;"),
+    ("albumPhotoRenewal({ albumId, slides, items })", "albumPhotoRenewal({ albumId, slides, items, cacheOwner })"),
+    ("function albumPhotoRenewal({\n\talbumId,", "function albumPhotoRenewal({\n\talbumId,\n\tcacheOwner,"),
+    ("items: LightboxItem[];", "items: LightboxItem[];\n\tcacheOwner?: number;"),
+    ("return await loadAlbumSlides(albumId);", "return await loadAlbumSlides(albumId, cacheOwner);"),
     ('import { mount } from "svelte";', '''import { mount } from "svelte";
 import { albumMediaUrl } from "#lib/chat/album-cache.ts";'''),
     ("function loadAlbumSlides(albumId: number)", "function loadAlbumSlides(albumId: number, cacheOwner?: number)"),
