@@ -182,7 +182,7 @@ changed.append(p)
 p = ROOT/"src/lib/chat/opened-albums.ts"
 assert not p.exists(), str(p)
 p.parent.mkdir(parents=True, exist_ok=True)
-p.write_text("import { registerAccountCache } from \"#lib/api/account-caches.ts\";\nexport type OpenedAlbum = { albumId:number; conversationId:string; messageId:string; sender:string; timestamp:number; status:\"available\"|\"unavailable\"|\"unknown\" };\nconst opened = new Map<string, OpenedAlbum>();\nregisterAccountCache({ reset: () => opened.clear() });\nexport function rememberOpenedAlbum(entry: OpenedAlbum) {\n\tconst key = entry.conversationId + \":\" + entry.albumId;\n\topened.delete(key);\n\topened.set(key, {...entry,status:\"unknown\"});\n\twhile (opened.size > 1000) { const first=opened.keys().next().value; if (first === undefined) break; opened.delete(first); }\n}\nexport function openedAlbums(): OpenedAlbum[] { return [...opened.values()]; }\n")
+p.write_text("import z from \"zod\";\nimport { registerAccountCache } from \"#lib/api/account-caches.ts\";\nimport { signedInProfileIdSnapshot } from \"#lib/api/current-session.ts\";\n\nconst entrySchema = z.object({\n\talbumId: z.number().int().nonnegative(),\n\tconversationId: z.string().min(1).max(200),\n\tmessageId: z.string().min(1).max(200),\n\tsender: z.string().max(200),\n\ttimestamp: z.number().finite().nonnegative(),\n});\nexport type OpenedAlbum = z.infer<typeof entrySchema> & { status: \"available\" | \"unavailable\" | \"unknown\" };\nconst prefix = \"open-grind:album-history:v1:\";\nconst limit = 1000;\nfunction key() {\n\tconst id = signedInProfileIdSnapshot();\n\treturn id === null ? null : prefix + id;\n}\nfunction read(): z.infer<typeof entrySchema>[] {\n\ttry {\n\t\tconst k = key();\n\t\tif (k === null) return [];\n\t\tconst raw: unknown = JSON.parse(localStorage.getItem(k) ?? \"[]\");\n\t\tif (!Array.isArray(raw)) return [];\n\t\treturn raw.slice(-limit).flatMap(item => {\n\t\t\tconst parsed = entrySchema.safeParse(item);\n\t\t\treturn parsed.success ? [parsed.data] : [];\n\t\t});\n\t} catch { return []; }\n}\nfunction write(entries: z.infer<typeof entrySchema>[]): boolean {\n\ttry {\n\t\tconst k = key();\n\t\tif (k === null) return false;\n\t\tlocalStorage.setItem(k, JSON.stringify(entries.slice(-limit)));\n\t\treturn true;\n\t} catch { return false; }\n}\nexport function rememberOpenedAlbum(entry: OpenedAlbum): boolean {\n\tconst parsed = entrySchema.safeParse(entry);\n\tif (!parsed.success) return false;\n\tconst entries = read().filter(e => e.albumId !== entry.albumId || e.conversationId !== entry.conversationId);\n\treturn write([...entries, parsed.data]);\n}\nexport function openedAlbums(): OpenedAlbum[] {\n\treturn read().map(entry => ({ ...entry, status: \"unknown\" }));\n}\nexport function clearOpenedAlbums(): boolean {\n\ttry {\n\t\tconst k = key();\n\t\tif (k !== null) localStorage.removeItem(k);\n\t\treturn true;\n\t} catch { return false; }\n}\nregisterAccountCache({ reset: () => {\n\ttry {\n\t\tfor (const k of Object.keys(localStorage)) if (k.startsWith(prefix)) localStorage.removeItem(k);\n\t} catch { /* Storage unavailable. */ }\n}});\n")
 changed.append(p)
 
 p = ROOT/"src/routes/(protected)/(navbar)/message-search/+page.svelte"
@@ -258,10 +258,10 @@ changed.append(p)
 
 p = ROOT/"src/routes/(protected)/(navbar)/received-albums/+page.svelte"
 x = p.read_text()
-x = replace(x, "import { getConversations }", "import { openedAlbums, rememberOpenedAlbum } from \"#lib/chat/opened-albums.ts\";\n\timport { getConversations }")
+x = replace(x, "import { getConversations }", "import { clearOpenedAlbums, openedAlbums, rememberOpenedAlbum } from \"#lib/chat/opened-albums.ts\";\n\timport { getConversations }")
 x = replace(x, "let entries = $state<Entry[]>([]);", "let entries = $state<Entry[]>(openedAlbums());")
 x = replace(x, "mark(entry,\"available\");", "mark(entry,\"available\");\n\t\t\trememberOpenedAlbum(entry);")
-x = replace(x, "No permanent media copies are saved.", "Recently opened albums appear here automatically during this session. Media uses the existing bounded in-memory cache; access is checked before viewing.")
+x = replace(x, "No permanent media copies are saved.", "Opened album history stays on this device after restart. Media is temporary; access is checked before viewing.")
 x = replace(x, "pb-8\">", "pb-nav-clear\">")
 p.write_text(x)
 changed.append(p)
@@ -355,3 +355,12 @@ changed.append(p)
 
 subprocess.run(['git','-C',str(ROOT),'add','--',*[str(p.relative_to(ROOT)) for p in changed]],check=True)
 print('Applied compact Browse and direction-aware header hiding.')
+
+# Persist album index only; do not persist private media or signed URLs.
+p = ROOT/"src/routes/(protected)/(navbar)/received-albums/+page.svelte"
+x = p.read_text()
+x = replace(x, "if (index === -1) entries = [...entries, entry];\n\t\telse if (entries[index]!.timestamp <= entry.timestamp) entries = entries.with(index, entry);", "if (index === -1) { entries = [...entries, entry]; rememberOpenedAlbum(entry); }\n\t\telse if (entries[index]!.timestamp <= entry.timestamp) { entries = entries.with(index, entry); rememberOpenedAlbum(entry); }")
+x = replace(x, "<p role=\"status\" class=\"text-sm text-muted-foreground\">", "<div class=\"flex justify-end\"><button type=\"button\" class=\"text-xs text-muted-foreground underline\" disabled={busy} onclick={() => { if (clearOpenedAlbums()) { entries = []; chats = []; inboxPage = 1; selected = \"\"; notice = \"Album history cleared.\"; } else notice = \"Could not clear stored history.\"; }}>Clear history</button></div>\n\t<p role=\"status\" class=\"text-sm text-muted-foreground\">")
+x = replace(x, "rememberOpenedAlbum(entry);\n\t\t\tconst controller", "if (!rememberOpenedAlbum(entry)) notice = \"History could not be saved to device storage.\";\n\t\t\tconst controller")
+p.write_text(x)
+subprocess.run(['git','-C',str(ROOT),'add','--',str(p.relative_to(ROOT))],check=True)
