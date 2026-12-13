@@ -3,6 +3,12 @@ name: Build Open Grind iOS
 
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - custom/nearby-grid
+    paths:
+      - 'custom/**'
+      - '.github/workflows/build-ios.yml'
 
 permissions:
   contents: read
