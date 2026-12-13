@@ -1,0 +1,31 @@
+name: Stop obsolete build 8
+on:
+  push:
+    branches: [custom/nearby-grid]
+    paths: ['.github/workflows/stop-build-8.yml']
+permissions:
+  actions: write
+  contents: read
+jobs:
+  stop:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Cancel only obsolete run 49141953413
+        shell: bash
+        run: |
+          set -euo pipefail
+          id=49141953413
+          test "$(gh api "repos/$GH_REPO/actions/runs/$id" --jq .head_sha)" = "314933777b4fbc4aec6f8cc9b6a5e1621362c7d2"
+          test "$(gh api "repos/$GH_REPO/actions/runs/$id" --jq .head_branch)" = "custom/nearby-grid"
+          test "$(gh api "repos/$GH_REPO/actions/runs/$id" --jq .run_number)" = 8
+          status=$(gh api "repos/$GH_REPO/actions/runs/$id" --jq .status)
+          if [ "$status" = completed ]; then
+            echo "Run already completed."
+            exit 0
+          fi
+          gh api --method POST "repos/$GH_REPO/actions/runs/$id/cancel"
+          echo "Cancellation requested for build 8 only."
