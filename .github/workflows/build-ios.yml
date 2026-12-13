@@ -43,6 +43,9 @@ jobs:
           python3 custom/apply.py source
           git -C source diff --check
           git -C source diff --stat
+          git -C source add -- src/lib/grid/grid-state.svelte.ts src/lib/grid/nearby.ts src/lib/grid/nearby.check.ts 'src/routes/(protected)/(navbar)/(root)/Grid.svelte' 'src/routes/(protected)/(navbar)/(root)/+page.svelte'
+          git -C source -c user.name='Custom Build CI' -c user.email='ci@users.noreply.github.com' commit -m 'Apply custom nearby grid'
+          test -z "$(git -C source status --porcelain)"
 
       - name: Install Nix
         uses: cachix/install-nix-action@v31
@@ -69,9 +72,10 @@ jobs:
         run: |
           mkdir -p output
           cp source/src-tauri/target/release/artifacts/*.ipa output/
-          git -C source rev-parse HEAD > output/SOURCE_COMMIT.txt
+          git -C source rev-parse HEAD^ > output/SOURCE_COMMIT.txt
+          git -C source rev-parse HEAD > output/PATCHED_SOURCE_COMMIT.txt
           git rev-parse HEAD > output/CUSTOM_BUILD_COMMIT.txt
-          git -C source diff > output/CUSTOM_CHANGES.diff
+          git -C source diff HEAD^ HEAD > output/CUSTOM_CHANGES.diff
           cp custom/nearby.ts custom/nearby.check.ts output/
           cd output
           shasum -a 256 *.ipa > SHA256SUMS.txt
