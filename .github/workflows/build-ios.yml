@@ -13,6 +13,9 @@ jobs:
     timeout-minutes: 180
 
     steps:
+      - name: Checkout custom build files
+        uses: actions/checkout@v4
+
       - name: Select Xcode 27.0
         run: |
           sudo xcode-select -s /Applications/Xcode_27.0.app/Contents/Developer
@@ -29,11 +32,20 @@ jobs:
           git submodule update --init --recursive
           git rev-parse HEAD
 
+      - name: Apply custom nearby grid
+        run: |
+          python3 custom/apply.py source
+          git -C source diff --check
+          git -C source diff --stat
+
       - name: Install Nix
         uses: cachix/install-nix-action@v31
 
       - name: Install Bun
         uses: oven-sh/setup-bun@v2
+
+      - name: Verify sorting and filtering
+        run: bun source/src/lib/grid/nearby.check.ts
 
       - name: Check build environment
         run: |
@@ -42,7 +54,7 @@ jobs:
           xcodebuild -version
           df -h
 
-      - name: Build Open Grind IPA
+      - name: Build Open Grind Custom IPA
         working-directory: source
         run: |
           bun run package:ios
@@ -52,6 +64,9 @@ jobs:
           mkdir -p output
           cp source/src-tauri/target/release/artifacts/*.ipa output/
           git -C source rev-parse HEAD > output/SOURCE_COMMIT.txt
+          git rev-parse HEAD > output/CUSTOM_BUILD_COMMIT.txt
+          git -C source diff > output/CUSTOM_CHANGES.diff
+          cp custom/nearby.ts custom/nearby.check.ts output/
           cd output
           shasum -a 256 *.ipa > SHA256SUMS.txt
           cat SHA256SUMS.txt
@@ -60,7 +75,7 @@ jobs:
       - name: Upload IPA
         uses: actions/upload-artifact@v4
         with:
-          name: Open-Grind-iOS
+          name: Open-Grind-Custom-iOS
           path: output/
           if-no-files-found: error
           retention-days: 7
