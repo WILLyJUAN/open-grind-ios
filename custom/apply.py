@@ -238,7 +238,7 @@ changed.append(p)
 
 p = ROOT/"src/routes/(protected)/chat/[conversationId]/messages/message/AlbumMessage.svelte"
 x = p.read_text()
-x = replace(x, "import AlbumPreview from", "import { rememberOpenedAlbum } from \"#lib/chat/opened-albums\";\n\timport { getConversationState } from \"../../conversation-state.svelte\";\n\timport type { ApiResponseMessage } from \"#lib/model/messaging/messages.ts\";\n\timport AlbumPreview from")
+x = replace(x, "import AlbumPreview from", "import { rememberOpenedAlbum } from \"#lib/chat/opened-albums.ts\";\n\timport { getConversationState } from \"../../conversation-state.svelte\";\n\timport type { ApiResponseMessage } from \"#lib/model/messaging/messages.ts\";\n\timport AlbumPreview from")
 x = replace(x, "let { message }: { message: AlbumMessage[\"body\"] } = $props();", "let { message, original }: { message: AlbumMessage[\"body\"]; original?: ApiResponseMessage } = $props();\n\tconst conversationState = getConversationState();")
 x = replace(x, "\t\tonexpired={renewMedia}", "\t\tonexpired={renewMedia}\n\t\tonopened={() => { if (original && !album.isOurAlbum && !original.unsent) rememberOpenedAlbum({ albumId: message.albumId, conversationId: original.conversationId, messageId: original.messageId, timestamp: original.timestamp, sender: conversationState().profile?.name || \"Profile\", status: \"unknown\" }); }}")
 p.write_text(x)
@@ -258,7 +258,7 @@ changed.append(p)
 
 p = ROOT/"src/routes/(protected)/(navbar)/received-albums/+page.svelte"
 x = p.read_text()
-x = replace(x, "import { getConversations }", "import { openedAlbums, rememberOpenedAlbum } from \"#lib/chat/opened-albums\";\n\timport { getConversations }")
+x = replace(x, "import { getConversations }", "import { openedAlbums, rememberOpenedAlbum } from \"#lib/chat/opened-albums.ts\";\n\timport { getConversations }")
 x = replace(x, "let entries = $state<Entry[]>([]);", "let entries = $state<Entry[]>(openedAlbums());")
 x = replace(x, "mark(entry,\"available\");", "mark(entry,\"available\");\n\t\t\trememberOpenedAlbum(entry);")
 x = replace(x, "No permanent media copies are saved.", "Recently opened albums appear here automatically during this session. Media uses the existing bounded in-memory cache; access is checked before viewing.")
