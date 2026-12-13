@@ -22,7 +22,7 @@ use super::reply::{streamed, Streamed};
 use super::{launch, register_stream, Fault};
 use crate::api::session_recovery::profile_id_of;
 use crate::state::AppState;
-use crate::storage::album_disk::{digest, Disk, KEY_NAME};
+use crate::storage::album_disk::{block_id, digest, Disk, SavedItem, KEY_NAME};
 
 static DISK: Mutex<Option<Disk>> = Mutex::new(None);
 static ROOT: OnceLock<PathBuf> = OnceLock::new();
@@ -74,16 +74,17 @@ fn account<R: Runtime>(app: &AppHandle<R>) -> Option<u64> {
 	id
 }
 
-fn scope(query: &str) -> Option<(u64, &str)> {
+fn scope(query: &str) -> Option<([u64; 4], &str)> {
 	let tag = query.split('&').find_map(|p| p.strip_prefix("album="))?;
 	let mut ids = tag
 		.split('.')
 		.map(|s| s.parse::<u64>().ok().filter(|id| *id > 0));
 	let me = ids.next()??;
 	let owner = ids.next()??;
-	let _album = ids.next()??;
-	let _item = ids.next()??;
-	(me != owner && ids.next().is_none()).then_some((me, tag))
+	let album = ids.next()??;
+	let item = ids.next()??;
+	(me != owner && ids.next().is_none())
+		.then_some(([me, owner, album, item], tag))
 }
 
 struct Asset<R: Runtime> {
@@ -91,8 +92,8 @@ struct Asset<R: Runtime> {
 	me: u64,
 	generation: u64,
 	key: String,
-	url: String,
-	fetcher: MediaFetcher,
+	// Absence of an origin is a strict local-only request, including seeks.
+	remote: Option<(String, MediaFetcher, SavedItem)>,
 }
 
 struct Block {
@@ -117,15 +118,21 @@ impl<R: Runtime> Asset<R> {
 	}
 
 	async fn block(&self, offset: u64) -> Option<Block> {
-		let id = digest(format!("{}:{offset}", self.key).as_bytes());
+		let id = block_id(&self.key, offset);
 		let proxy = self.app.state::<MediaProxy>();
 		let _flight = proxy.flights.acquire(&id).await;
 		if !self.active() {
 			return None;
 		}
 		let lookup = id.clone();
+		let saved = self
+			.remote
+			.as_ref()
+			.filter(|_| offset == 0)
+			.map(|(_, _, item)| item.clone());
+		let label = saved.clone();
 		if let Some((bytes, mime, total)) =
-			access(self.generation, move |d| d.read(&lookup)).await
+			access(self.generation, move |d| d.read(&lookup, label)).await
 		{
 			return Some(Block {
 				media: CachedMedia {
@@ -135,14 +142,14 @@ impl<R: Runtime> Asset<R> {
 				total,
 			});
 		}
-		let video = self.fetcher == MediaFetcher::MediaPlayer;
+		let (url, fetcher, _) = self.remote.as_ref()?;
+		let video = *fetcher == MediaFetcher::MediaPlayer;
 		let range = video.then(|| {
 			format!("bytes={offset}-{}", offset.saturating_add(BLOCK - 1))
 		});
-		let fetched =
-			fetch(&self.app, &self.url, self.fetcher, range.as_deref())
-				.await
-				.ok()?;
+		let fetched = fetch(&self.app, url, *fetcher, range.as_deref())
+			.await
+			.ok()?;
 		let mime = fetched.content_type?;
 		let length = fetched.body.len() as u64;
 		if length == 0
@@ -163,7 +170,7 @@ impl<R: Runtime> Asset<R> {
 		let bytes = fetched.body.clone();
 		let kind = mime.clone();
 		access(self.generation, move |d| {
-			d.write(id, &bytes, kind, total).ok()
+			d.write(id, &bytes, kind, total, saved).ok()
 		})
 		.await;
 		Some(Block {
@@ -221,25 +228,92 @@ pub(crate) async fn serve<R: Runtime>(
 	range: Option<&str>,
 	head: bool,
 ) -> Option<Response<Vec<u8>>> {
-	let (me, tag) = scope(query)?;
+	let ([me, owner, album, item], tag) = scope(query)?;
 	let generation = GENERATION.load(Ordering::SeqCst);
 	let video = target.fetcher == MediaFetcher::MediaPlayer;
+	let key =
+		digest(format!("{tag}:{video}:{}", cache_key(&target.url)).as_bytes());
+	let saved = SavedItem {
+		profile: me,
+		owner,
+		album,
+		item,
+		key: key.clone(),
+		video,
+		saved: std::time::SystemTime::now()
+			.duration_since(std::time::UNIX_EPOCH)
+			.unwrap_or_default()
+			.as_millis() as u64,
+	};
 	let asset = Asset {
 		app: app.clone(),
 		me,
 		generation,
-		key: digest(
-			format!("{tag}:{video}:{}", cache_key(&target.url)).as_bytes(),
-		),
-		url: target.url.clone(),
-		fetcher: target.fetcher,
+		key,
+		remote: Some((target.url.clone(), target.fetcher, saved)),
 	};
+	respond_asset(app, asset, video, range, head).await
+}
+
+pub(crate) async fn catalog<R: Runtime>(
+	app: &AppHandle<R>,
+) -> Option<Vec<SavedItem>> {
+	let me = account(app)?;
+	let generation = GENERATION.load(Ordering::SeqCst);
+	let items =
+		access(generation, move |disk| Some(disk.catalog(me, BLOCK))).await?;
+	(account(app) == Some(me)
+		&& generation == GENERATION.load(Ordering::SeqCst))
+	.then_some(items)
+}
+
+// The /saved- namespace has no URL decoder, signature renewal or network fallback.
+pub(crate) async fn local<R: Runtime>(
+	app: &AppHandle<R>,
+	key: &str,
+	range: Option<&str>,
+	head: bool,
+) -> Response<Vec<u8>> {
+	let unavailable = || refused(StatusCode::NOT_FOUND);
+	let Some(me) = account(app) else {
+		return unavailable();
+	};
+	if key.len() != 64 || !key.bytes().all(|c| c.is_ascii_hexdigit()) {
+		return unavailable();
+	}
+	let generation = GENERATION.load(Ordering::SeqCst);
+	let lookup = key.to_owned();
+	let Some(chunked) =
+		access(generation, move |d| Some(d.complete(me, &lookup, BLOCK)?.1))
+			.await
+	else {
+		return unavailable();
+	};
+	let asset = Asset {
+		app: app.clone(),
+		me,
+		generation,
+		key: key.to_owned(),
+		remote: None,
+	};
+	respond_asset(app, asset, chunked, range, head)
+		.await
+		.unwrap_or_else(unavailable)
+}
+
+async fn respond_asset<R: Runtime>(
+	app: &AppHandle<R>,
+	asset: Asset<R>,
+	chunked: bool,
+	range: Option<&str>,
+	head: bool,
+) -> Option<Response<Vec<u8>>> {
 	if !asset.active() {
 		return Some(refused(StatusCode::FORBIDDEN));
 	}
 	let request = Requested::parse(range);
 	let mut start = request.start();
-	let mut offset = if video { start / BLOCK * BLOCK } else { 0 };
+	let mut offset = if chunked { start / BLOCK * BLOCK } else { 0 };
 	let Block { mut media, total } = asset.block(offset).await?;
 	if let Requested::Suffix(size) = request {
 		start = total.saturating_sub(size);
@@ -359,7 +433,10 @@ mod tests {
 
 	#[test]
 	fn tags_are_scoped_to_a_recipient_and_item() {
-		assert_eq!(scope("album=1.2.3.4&retry=1"), Some((1, "1.2.3.4")));
+		assert_eq!(
+			scope("album=1.2.3.4&retry=1"),
+			Some(([1, 2, 3, 4], "1.2.3.4"))
+		);
 		for invalid in [
 			"",
 			"album=1.1.3.4",

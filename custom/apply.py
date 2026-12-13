@@ -153,7 +153,7 @@ for filename in ('nearby.ts','nearby.check.ts'):
 print('Applied custom nearby grid to pinned source.')
 
 # Received Albums: read existing chat history.
-route = ROOT/"src/routes/(protected)/(navbar)/received-albums/+page.svelte"
+route = ROOT/"src/routes/(protected)/received-albums/+page.svelte"
 if route.exists(): raise RuntimeError('Received albums route already exists')
 route.parent.mkdir(parents=True, exist_ok=True)
 shutil.copyfile(HERE/'album/received-albums.svelte', route)
@@ -226,19 +226,16 @@ x = replace(x, "<MediaGrid\n", "{#if mode === \"sharing\"}\n\t<label class=\"fle
 p.write_text(x)
 changed.append(p)
 
-p = ROOT/"src/lib/components/album/AlbumPreview.svelte"
-x = p.read_text()
-x = replace(x, "\t\tonexpired,\n", "\t\tonexpired,\n\t\tonopened,\n")
-x = replace(x, "\t\tonexpired?: () => Promise<void>;", "\t\tonexpired?: () => Promise<void>;\n\t\tonopened?: () => void;")
-x = replace(x, "if (controller.signal.aborted) return;\n\t\t\t\tpreview =\n", "if (controller.signal.aborted) return;\n\t\t\t\tif (slides.length > 0) onopened?.();\n\t\t\t\tpreview =\n")
-p.write_text(x)
-changed.append(p)
-
 p = ROOT/"src/routes/(protected)/chat/[conversationId]/messages/message/AlbumMessage.svelte"
 x = p.read_text()
-x = replace(x, "import AlbumPreview from", "import { persistentOwner } from \"#lib/chat/album-cache.ts\";\n\timport { rememberOpenedAlbum } from \"#lib/chat/opened-albums.ts\";\n\timport { getConversationState } from \"../../conversation-state.svelte\";\n\timport type { ApiResponseMessage } from \"#lib/model/messaging/messages.ts\";\n\timport AlbumPreview from")
+x = replace(x, "import AlbumPreview from", "import { persistentOwner } from \"#lib/chat/album-cache.ts\";\n\timport { rememberShares } from \"#lib/chat/opened-albums.ts\";\n\timport { getConversationState } from \"../../conversation-state.svelte\";\n\timport type { ApiResponseMessage } from \"#lib/model/messaging/messages.ts\";\n\timport AlbumPreview from")
 x = replace(x, "let { message }: { message: AlbumMessage[\"body\"] } = $props();", "let { message, original }: { message: AlbumMessage[\"body\"]; original?: ApiResponseMessage } = $props();\n\tconst conversationState = getConversationState();")
-x = replace(x, "\t\tonexpired={renewMedia}", "\t\tonexpired={renewMedia}\n\t\tcacheOwner={persistentOwner(original)}\n\t\tonopened={() => { if (original && !album.isOurAlbum && !original.unsent) rememberOpenedAlbum({ cacheOwner: persistentOwner(original), albumId: message.albumId, conversationId: original.conversationId, messageId: original.messageId, timestamp: original.timestamp, sender: conversationState().profile?.name || \"Profile\", status: \"unknown\" }); }}")
+x = replace(x, "const album = new AlbumMessageState({ message: () => message });", """const album = new AlbumMessageState({ message: () => message });
+	$effect(() => {
+		if (original && !media.clone && !album.isOurAlbum)
+			rememberShares([original], conversationState().profile?.name || "Profile");
+	});""")
+x = replace(x, "\t\tonexpired={renewMedia}", "\t\tonexpired={renewMedia}\n\t\tcacheOwner={persistentOwner(original)}")
 p.write_text(x)
 changed.append(p)
 
@@ -424,9 +421,11 @@ p.write_text(x)
 changed.append(p)
 
 subprocess.run(['git','-C',str(ROOT),'add','--',*[str(p.relative_to(ROOT)) for p in changed]],check=True)
-# Eligible received albums use the existing iOS media proxy and Keychain.
+# Use the iOS media proxy. Keychain access is only for legacy v21 cache reads.
 changed = []
 for name, destination in {
+    "offline-albums.ts": "src/lib/chat/offline-albums.ts",
+    "ChatAlbums.svelte": "src/lib/components/album/ChatAlbums.svelte",
     "album-cache.ts": "src/lib/chat/album-cache.ts",
     "album-cache.test.ts": "src/lib/chat/album-cache.test.ts",
     "album_disk.rs": "src-tauri/src/storage/album_disk.rs",
@@ -449,8 +448,8 @@ def patch_album(path, *edits):
 
 
 patch_album("src/lib/components/album/AlbumPreview.svelte",
-    ("\t\tonopened,\n", "\t\tonopened,\n\t\tcacheOwner,\n"),
-    ("onopened?: () => void;", "onopened?: () => void;\n\t\tcacheOwner?: number;"),
+    ("\t\tonexpired,\n", "\t\tonexpired,\n\t\tcacheOwner,\n"),
+    ("onexpired?: () => Promise<void>;", "onexpired?: () => Promise<void>;\n\t\tcacheOwner?: number;"),
     ("loadAlbumSlides(albumId)", """const loading = cacheOwner === undefined
 			? loadAlbumSlides(albumId)
 			: loadAlbumSlides(albumId, cacheOwner);
@@ -474,20 +473,30 @@ patch_album("src-tauri/src/storage/mod.rs",
     ("mod sealed;", "mod sealed;\n" + cache_cfg + "\npub(crate) mod album_disk;"),
     ("const ACCOUNTS: [&str; 4] = [", 'const ACCOUNTS: [&str; 5] = [\n\t"received-albums-v1",'))
 patch_album("src-tauri/src/storage/sealed.rs",
-    ("\tfn seal(\n", "\tpub(super) fn seal(\n"),
     ("\tfn open(&self, account:", "\tpub(super) fn open(&self, account:"))
 patch_album("src-tauri/src/media/stream/mod.rs",
     ("mod adapter;", "mod adapter;\n" + cache_cfg + "\npub(crate) mod album;"))
 patch_album("src-tauri/src/media/mod.rs",
+    ("#[tauri::command]\npub async fn media_failure(", '''#[cfg(target_os = "ios")]
+#[tauri::command]
+pub async fn saved_album_items(app: AppHandle) -> Result<serde_json::Value, ()> {
+	let items = album::catalog(&app).await.ok_or(())?;
+	serde_json::to_value(items).map_err(|_| ())
+}
+
+#[tauri::command]
+pub async fn media_failure('''),
     ("mod stream;", "mod stream;\n#[cfg(target_os = \"ios\")]\npub(crate) use stream::album;"),
     ("\t\tserve(app, decode_target(request.uri().path()), range, is_head).await",
      '''		let target = decode_target(request.uri().path());
 		#[cfg(target_os = "ios")]
-		let local = match (target.as_ref(), request.uri().query()) {
+		let local = if let Some(key) = request.uri().path().strip_prefix("/saved-") {
+			Some(album::local(app, key, range.as_deref(), is_head).await)
+		} else { match (target.as_ref(), request.uri().query()) {
 			(Some(item), Some(query)) if !cfg!(demo) =>
 				album::serve(app, item, query, range.as_deref(), is_head).await,
 			_ => None,
-		};
+		} };
 		#[cfg(not(target_os = "ios"))]
 		let local = None;
 		match local {
@@ -495,6 +504,9 @@ patch_album("src-tauri/src/media/mod.rs",
 			None => serve(app, target, range, is_head).await,
 		}'''))
 patch_album("src-tauri/src/lib.rs",
+    ("            media::media_failure,", '''            media::media_failure,
+            #[cfg(target_os = "ios")]
+            media::saved_album_items,'''),
     ("storage::init_install_key(app.path().app_local_data_dir()?);",
      '''storage::init_install_key(app.path().app_local_data_dir()?);
             #[cfg(target_os = "ios")]
@@ -508,4 +520,4 @@ patch_album("src-tauri/src/api/auth.rs",
 
 subprocess.run(['git', '-C', str(ROOT), 'add', '--',
                 *[str(p.relative_to(ROOT)) for p in changed]], check=True)
-print('Applied encrypted received album cache.')
+print('Applied offline album gallery.')

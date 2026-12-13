@@ -1,18 +1,20 @@
 import z from "zod";
+import type { ApiResponseMessage } from "#lib/model/messaging/messages.ts";
+import { persistentOwner } from "./album-cache.ts";
 import { registerAccountCache } from "#lib/api/account-caches.ts";
 import { signedInProfileIdSnapshot } from "#lib/api/current-session.ts";
 
 const entrySchema = z.object({
 	cacheOwner: z.int().positive().optional(),
+	owner: z.int().positive().optional(),
+	kind: z.enum(["once", "timed", "normal"]).optional(),
 	albumId: z.number().int().nonnegative(),
 	conversationId: z.string().min(1).max(200),
 	messageId: z.string().min(1).max(200),
 	sender: z.string().max(200),
 	timestamp: z.number().finite().nonnegative(),
 });
-export type OpenedAlbum = z.infer<typeof entrySchema> & {
-	status: "available" | "unavailable" | "unknown";
-};
+export type OpenedAlbum = z.infer<typeof entrySchema>;
 const prefix = "open-grind:album-history:v1:";
 const limit = 1000;
 function key() {
@@ -43,17 +45,59 @@ function write(entries: z.infer<typeof entrySchema>[]): boolean {
 		return false;
 	}
 }
-export function rememberOpenedAlbum(entry: OpenedAlbum): boolean {
-	const parsed = entrySchema.safeParse(entry);
-	if (!parsed.success) return false;
-	const entries = read().filter(
-		(e) =>
-			e.albumId !== entry.albumId || e.conversationId !== entry.conversationId,
+export function rememberShares(
+	messages: ApiResponseMessage[],
+	sender: string,
+): void {
+	const me = signedInProfileIdSnapshot();
+	if (me === null) return;
+	const rows = new Map(
+		read().map((row) => [row.conversationId + "/" + row.messageId, row]),
 	);
-	return write([...entries, parsed.data]);
+	let changed = false;
+	for (const message of messages) {
+		const key = message.conversationId + "/" + message.messageId;
+		if (message.unsent) {
+			if (rows.delete(key)) changed = true;
+			continue;
+		}
+		if (
+			message.type !== "Album" &&
+			message.type !== "ExpiringAlbum" &&
+			message.type !== "ExpiringAlbumV2"
+		)
+			continue;
+		const body = message.body;
+		const owner = body.ownerProfileId ?? message.senderId;
+		if (owner === me || message.senderId === me) continue;
+		const kind =
+			body.expirationType === "ONCE"
+				? "once"
+				: message.type !== "Album" ||
+					  body.expiresAt !== null ||
+					  body.viewableUntil != null ||
+					  (body.expirationType && body.expirationType !== "INDEFINITE")
+					? "timed"
+					: "normal";
+		const parsed = entrySchema.safeParse({
+			kind,
+			owner,
+			cacheOwner: persistentOwner(message),
+			albumId: body.albumId,
+			conversationId: message.conversationId,
+			messageId: message.messageId,
+			timestamp: message.timestamp,
+			sender: sender || "Profile",
+		});
+		if (!parsed.success) continue;
+		rows.set(key, parsed.data);
+		changed = true;
+	}
+	if (changed)
+		write([...rows.values()].sort((a, b) => a.timestamp - b.timestamp));
 }
 export function openedAlbums(): OpenedAlbum[] {
-	return read().map((entry) => ({ ...entry, status: "unknown" }));
+	return read().sort((a, b) => b.timestamp - a.timestamp);
 }
 export function clearOpenedAlbums(): boolean {
 	try {

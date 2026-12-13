@@ -75,3 +75,68 @@ describe("received album cache", () => {
 		expect(albumMediaUrl(item.url, album, item, 5)).toBe(item.url);
 	});
 });
+
+import { listSaved } from "./offline-albums.ts";
+import {
+	openedAlbums,
+	rememberShares,
+	clearOpenedAlbums,
+} from "./opened-albums.ts";
+
+const native = vi.hoisted(() => ({ invoke: vi.fn() }));
+vi.mock("@tauri-apps/api/core", () => ({
+	invoke: native.invoke,
+	convertFileSrc: (path: string, scheme: string) =>
+		scheme + "://localhost/" + path,
+}));
+
+describe("device gallery", () => {
+	it("groups only complete local files for this account, without album API calls", async () => {
+		const file = {
+			profile: 42,
+			owner: 5,
+			album: 8,
+			item: 1,
+			saved: 100,
+			video: false,
+			key: "a".repeat(64),
+		};
+		native.invoke.mockResolvedValueOnce([
+			file,
+			{ ...file, item: 2, video: true, key: "b".repeat(64) },
+			{ ...file, saved: 20 },
+			{ ...file, profile: 9, album: 15 },
+		]);
+		const albums = await listSaved(42, []);
+		expect(native.invoke).toHaveBeenCalledExactlyOnceWith("saved_album_items");
+		expect(albums).toHaveLength(1);
+		expect(albums[0]?.items.map((item) => item.src)).toEqual([
+			"ogmedia://localhost/saved-" + "a".repeat(64),
+			"ogmedia://localhost/saved-" + "b".repeat(64),
+		]);
+	});
+
+	it("keeps one-time shares in chat history only and stores no signed URLs", () => {
+		clearOpenedAlbums();
+		const once = {
+			...message,
+			type: "ExpiringAlbumV2",
+			conversationId: "thread",
+			messageId: "id",
+			timestamp: 200,
+			body: {
+				...body,
+				albumId: 123,
+				expirationType: "ONCE",
+				coverUrl: "https://example.invalid/?Signature=private",
+			},
+		} as ApiResponseMessage;
+		rememberShares([once, once], "User");
+		expect(openedAlbums()).toHaveLength(1);
+		expect(openedAlbums()[0]?.kind).toBe("once");
+		expect(openedAlbums()[0]?.cacheOwner).toBeUndefined();
+		expect(JSON.stringify(localStorage)).not.toContain("Signature=private");
+		rememberShares([{ ...once, unsent: true } as ApiResponseMessage], "User");
+		expect(openedAlbums()).toEqual([]);
+	});
+});

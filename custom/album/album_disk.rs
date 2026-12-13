@@ -1,5 +1,4 @@
-//! Serialized by the media proxy. The index and the payloads use distinct
-//! authenticated names. Only opaque digests appear in the directory.
+//! Private, content-addressed files. No network URLs or credentials are stored.
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::io;
@@ -22,13 +21,40 @@ struct Entry {
 	blob: String,
 	mime: String,
 	total: u64,
+	#[serde(default, skip_serializing_if = "is_false")]
+	legacy: bool,
+	// Only block zero holds the directory record. Version 21 had none.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	saved: Option<SavedItem>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub(crate) struct SavedItem {
+	pub profile: u64,
+	pub owner: u64,
+	pub album: u64,
+	pub item: u64,
+	pub key: String,
+	pub video: bool,
+	pub saved: u64,
+}
+
+pub(crate) fn block_id(key: &str, offset: u64) -> String {
+	digest(format!("{key}:{offset}").as_bytes())
+}
+
+fn is_false(value: &bool) -> bool {
+	!*value
+}
+
+fn valid_digest(value: &str) -> bool {
+	value.len() == 64 && value.bytes().all(|c| c.is_ascii_hexdigit())
 }
 
 type Index = BTreeMap<String, Entry>;
 
 pub(crate) struct Disk {
 	root: PathBuf,
-	key: SealingKey,
 	index: Index,
 	limit: u64,
 }
@@ -39,66 +65,143 @@ pub(crate) fn digest(bytes: &[u8]) -> String {
 
 impl Disk {
 	pub(crate) fn connect(root: PathBuf) -> Option<Self> {
-		if cfg!(demo) || super::init_keyring() != super::StorageBackend::Keyring
-		{
-			return None;
-		}
-		let entry = super::entry(KEY_NAME).ok()?;
-		let key = match entry.get_secret() {
-			Ok(bytes) => SealingKey::from_bytes(&bytes)?,
-			Err(keyring_core::Error::NoEntry) => {
-				let key = SealingKey::generate();
-				entry.set_secret(key.as_bytes()).ok()?;
-				key
-			}
-			Err(_) => return None,
-		};
-		Self::open(root, key, LIMIT).ok()
+		Self::open(root, LIMIT).ok()
 	}
 
-	fn open(root: PathBuf, key: SealingKey, limit: u64) -> io::Result<Self> {
+	// Only version 21 used an album key. Read it solely for existing entries.
+	fn legacy_key() -> Option<SealingKey> {
+		let data = super::entry(KEY_NAME).ok()?.get_secret().ok()?;
+		SealingKey::from_bytes(&data)
+	}
+
+	fn open(root: PathBuf, limit: u64) -> io::Result<Self> {
 		fs::create_dir_all(&root)?;
 		let path = root.join(INDEX);
-		let index = match fs::metadata(&path) {
-			Ok(meta) if meta.len() <= MAX_INDEX => key
-				.open(INDEX, &fs::read(path)?)
-				.and_then(|data| serde_json::from_slice(&data).ok())
-				.unwrap_or_default(),
+		let mut index: Index = match fs::metadata(&path) {
+			Ok(meta) if meta.len() <= MAX_INDEX => {
+				let bytes = fs::read(path)?;
+				if bytes.first() == Some(&1) {
+					let decoded = Self::legacy_key()
+						.and_then(|key| key.open(INDEX, &bytes))
+						.ok_or_else(|| {
+							io::Error::other("old album index unavailable")
+						})?;
+					let mut old: Index = serde_json::from_slice(&decoded)?;
+					for entry in old.values_mut() {
+						entry.legacy = true;
+					}
+					old
+				} else {
+					serde_json::from_slice(&bytes).unwrap_or_default()
+				}
+			}
 			Ok(_) => Index::new(),
 			Err(e) if e.kind() == io::ErrorKind::NotFound => Index::new(),
 			Err(e) => return Err(e),
 		};
-		let mut disk = Self {
-			root,
-			key,
-			index,
-			limit,
-		};
+		index.retain(|id, entry| {
+			valid_digest(id)
+				&& valid_digest(&entry.blob)
+				&& entry.mime.len() <= 255
+				&& (entry.mime.starts_with("image/")
+					|| entry.mime.starts_with("video/"))
+		});
+		let mut disk = Self { root, index, limit };
 		disk.reserve(0, "")?;
 		Ok(disk)
 	}
 
-	pub(crate) fn read(&mut self, id: &str) -> Option<(Vec<u8>, String, u64)> {
+	pub(crate) fn read(
+		&mut self,
+		id: &str,
+		label: Option<SavedItem>,
+	) -> Option<(Vec<u8>, String, u64)> {
 		let entry = self.index.get(id)?;
 		let path = self.root.join(&entry.blob);
-		if fs::metadata(&path).ok()?.len() > 16 * 1024 * 1024 + 64 {
-			let _ = fs::remove_file(&path);
+		let meta = fs::symlink_metadata(&path).ok()?;
+		if !meta.is_file() || meta.len() > 16 * 1024 * 1024 + 64 {
 			return None;
 		}
-		let data = fs::read(&path).ok()?;
-		if let Some(bytes) = self.key.open(&entry.blob, &data) {
+		let raw = fs::read(&path).ok()?;
+		let mime = entry.mime.clone();
+		let total = entry.total;
+		let data = if entry.legacy {
+			let bytes = Self::legacy_key()?.open(&entry.blob, &raw)?;
+			// Upgrade this previously encrypted block on its first use.
+			let _ =
+				self.write(id.to_owned(), &bytes, mime.clone(), total, label);
+			bytes
+		} else {
+			if digest(&raw) != entry.blob {
+				let _ = fs::remove_file(path);
+				return None;
+			}
 			if let Ok(file) = fs::File::open(path) {
 				let _ = file.set_modified(SystemTime::now());
 			}
-			return Some((bytes, entry.mime.clone(), entry.total));
+			raw
+		};
+		Some((data, mime, total))
+	}
+
+	// Only complete media can be opened in the offline gallery.
+	pub(crate) fn complete(
+		&self,
+		me: u64,
+		key: &str,
+		block: u64,
+	) -> Option<(&SavedItem, bool)> {
+		let first = self.index.get(&block_id(key, 0))?;
+		let item = first.saved.as_ref()?;
+		if item.profile != me
+			|| item.key != key
+			|| first.total == 0
+			|| first.total > self.limit
+		{
+			return None;
 		}
-		// A damaged object must not prevent a fresh download from replacing it.
-		let _ = fs::remove_file(path);
-		None
+		let size = |entry: &Entry| {
+			if entry.legacy {
+				return None;
+			}
+			let meta =
+				fs::symlink_metadata(self.root.join(&entry.blob)).ok()?;
+			meta.is_file().then_some(meta.len())
+		};
+		// Some CDNs return 200 with the entire video even for a range request.
+		if size(first)? == first.total {
+			return Some((item, false));
+		}
+		if !item.video {
+			return None;
+		}
+		let mut offset = 0;
+		while offset < first.total {
+			let entry = self.index.get(&block_id(key, offset))?;
+			if entry.total != first.total
+				|| entry.mime != first.mime
+				|| size(entry)? != block.min(first.total - offset)
+			{
+				return None;
+			}
+			offset += block;
+		}
+		Some((item, true))
+	}
+
+	pub(crate) fn catalog(&self, me: u64, block: u64) -> Vec<SavedItem> {
+		self.index
+			.values()
+			.filter_map(|e| e.saved.as_ref())
+			.filter_map(|item| {
+				self.complete(me, &item.key, block)
+					.map(|(file, _)| file.clone())
+			})
+			.collect()
 	}
 
 	// Account for the existing index and atomic replacement files before writing.
-	// A crash between blob and index commits only leaves unreachable ciphertext.
+	// A crash between blob and index commits only leaves unreferenced files.
 	fn reserve(&mut self, extra: u64, keep: &str) -> io::Result<()> {
 		let referenced: HashSet<_> =
 			self.index.values().map(|e| &e.blob).collect();
@@ -147,6 +250,7 @@ impl Disk {
 		bytes: &[u8],
 		mime: String,
 		total: u64,
+		saved: Option<SavedItem>,
 	) -> io::Result<()> {
 		if bytes.is_empty()
 			|| bytes.len() as u64 > self.limit
@@ -154,30 +258,34 @@ impl Disk {
 		{
 			return Err(io::Error::other("invalid album block"));
 		}
-		let mut hash = Sha256::new();
-		hash.update(Sha256::digest(self.key.as_bytes()));
-		hash.update(bytes);
-		let blob = format!("{:x}", hash.finalize());
+		let blob = digest(bytes);
 		let path = self.root.join(&blob);
-		let payload = if path.try_exists()?
-			&& fs::read(&path)
-				.ok()
-				.and_then(|data| self.key.open(&blob, &data))
-				.is_some()
-		{
-			None
-		} else {
-			Some(self.key.seal(&blob, bytes).map_err(io::Error::other)?)
-		};
+		let exists = fs::symlink_metadata(&path).is_ok_and(|meta| {
+			meta.is_file()
+				&& meta.len() == bytes.len() as u64
+				&& fs::read(&path).is_ok_and(|stored| stored == bytes)
+		});
 		let old_size = serde_json::to_vec(&self.index)?.len() as u64;
-		let incoming = payload.as_ref().map_or(0, |data| data.len() as u64);
+		let incoming = if exists { 0 } else { bytes.len() as u64 };
 		self.reserve(incoming + old_size + 1024, &blob)?;
-		if let Some(data) = payload {
-			replace_private(&path, &data)?;
+		if !exists {
+			replace_private(&path, bytes)?;
 		}
-		self.index.insert(id, Entry { blob, mime, total });
-		let encoded = serde_json::to_vec(&self.index)?;
-		let index = self.key.seal(INDEX, &encoded).map_err(io::Error::other)?;
+		self.index.insert(
+			id,
+			Entry {
+				blob,
+				mime,
+				total,
+				saved,
+				legacy: false,
+			},
+		);
+		self.commit(old_size)
+	}
+
+	fn commit(&self, old_size: u64) -> io::Result<()> {
+		let index = serde_json::to_vec(&self.index)?;
 		if index.len() as u64 > MAX_INDEX
 			|| index.len() as u64 > old_size + 1024
 		{
@@ -198,50 +306,34 @@ mod tests {
 			data,
 			"image/jpeg".into(),
 			data.len() as u64,
+			None,
 		)
 		.unwrap();
 	}
 
 	#[test]
-	fn restart_deduplication_tamper_and_lost_key() {
+	fn plaintext_restart_deduplication_and_corruption() {
 		let root = ScratchDir::new();
-		let key = SealingKey::generate();
-		let mut disk = Disk::open(
-			root.to_owned(),
-			SealingKey::from_bytes(key.as_bytes()).unwrap(),
-			LIMIT,
-		)
-		.unwrap();
+		let mut disk = Disk::open(root.to_owned(), LIMIT).unwrap();
 		let data = b"album photo private bytes";
 		save(&mut disk, "a", data);
 		save(&mut disk, "b", data);
 		drop(disk);
 		assert_eq!(fs::read_dir(&*root).unwrap().count(), 2);
-		for file in fs::read_dir(&*root).unwrap() {
-			assert!(!fs::read(file.unwrap().path())
-				.unwrap()
-				.windows(data.len())
-				.any(|w| w == data));
-		}
-		let mut disk = Disk::open(root.to_owned(), key, LIMIT).unwrap();
-		assert_eq!(disk.read(&digest(b"a")).unwrap().0, data);
-		let path = root.join(&disk.index[&digest(b"b")].blob);
-		let mut broken = fs::read(&path).unwrap();
-		broken[15] ^= 1;
-		fs::write(path, broken).unwrap();
-		assert!(disk.read(&digest(b"b")).is_none());
+		let path = root.join(digest(data));
+		assert_eq!(fs::read(&path).unwrap(), data);
+		let mut disk = Disk::open(root.to_owned(), LIMIT).unwrap();
+		assert_eq!(disk.read(&digest(b"a"), None).unwrap().0, data);
+		fs::write(&path, b"corrupted").unwrap();
+		assert!(disk.read(&digest(b"b"), None).is_none());
 		save(&mut disk, "b", data);
-		assert_eq!(disk.read(&digest(b"b")).unwrap().0, data);
-		let mut disk =
-			Disk::open(root.to_owned(), SealingKey::generate(), LIMIT).unwrap();
-		assert!(disk.read(&digest(b"a")).is_none());
+		assert_eq!(disk.read(&digest(b"b"), None).unwrap().0, data);
 	}
 
 	#[test]
-	fn bounds_ciphertext_and_evicts_least_recently_used() {
+	fn bounds_disk_space_and_evicts_least_recently_used() {
 		let root = ScratchDir::new();
-		let mut disk =
-			Disk::open(root.to_owned(), SealingKey::generate(), 12000).unwrap();
+		let mut disk = Disk::open(root.to_owned(), 12000).unwrap();
 		save(&mut disk, "a", &[1; 4500]);
 		save(&mut disk, "b", &[2; 4500]);
 		let old = root.join(&disk.index[&digest(b"b")].blob);
@@ -251,18 +343,53 @@ mod tests {
 			.unwrap()
 			.set_modified(SystemTime::UNIX_EPOCH)
 			.unwrap();
-		assert!(disk.read(&digest(b"a")).is_some());
+		assert!(disk.read(&digest(b"a"), None).is_some());
 		save(&mut disk, "c", &[3; 4500]);
-		assert!(disk.read(&digest(b"b")).is_none());
-		assert!(disk.read(&digest(b"a")).is_some());
-		assert!(disk.read(&digest(b"c")).is_some());
+		assert!(disk.read(&digest(b"b"), None).is_none());
+		assert!(disk.read(&digest(b"a"), None).is_some());
+		assert!(disk.read(&digest(b"c"), None).is_some());
 		let used: u64 = fs::read_dir(&*root)
 			.unwrap()
 			.map(|e| e.unwrap().metadata().unwrap().len())
 			.sum();
 		assert!(used <= disk.limit);
 		assert!(disk
-			.write("x".into(), &[0; 13000], "video/mp4".into(), 13000)
+			.write("x".into(), &[0; 13000], "video/mp4".into(), 13000, None)
 			.is_err());
+	}
+
+	#[test]
+	fn offline_catalog_requires_all_blocks_and_the_same_account() {
+		let root = ScratchDir::new();
+
+		let mut disk = Disk::open(root.to_owned(), LIMIT).unwrap();
+		let key = digest(b"video");
+		let record = SavedItem {
+			profile: 1,
+			owner: 2,
+			album: 3,
+			item: 4,
+			video: true,
+			saved: 5,
+			key: key.clone(),
+		};
+		let first = block_id(&key, 0);
+		let last = block_id(&key, 4);
+		disk.write(first.clone(), b"abcd", "video/mp4".into(), 7, Some(record))
+			.unwrap();
+		assert!(disk.catalog(1, 4).is_empty());
+		disk.write(last.clone(), b"efg", "video/mp4".into(), 7, None)
+			.unwrap();
+		drop(disk);
+		let mut disk = Disk::open(root.to_owned(), LIMIT).unwrap();
+		assert_eq!(disk.catalog(1, 4)[0].key, key);
+		assert!(disk.complete(1, &key, 4).unwrap().1);
+		assert!(disk.catalog(2, 4).is_empty());
+		let file = disk.catalog(1, 4).pop().unwrap();
+		fs::remove_file(root.join(&disk.index[&last].blob)).unwrap();
+		assert!(disk.catalog(1, 4).is_empty());
+		disk.write(first, b"abcdefg", "video/mp4".into(), 7, Some(file))
+			.unwrap();
+		assert!(!disk.complete(1, &key, 4).unwrap().1);
 	}
 }

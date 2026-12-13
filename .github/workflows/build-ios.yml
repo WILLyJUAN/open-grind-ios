@@ -43,7 +43,7 @@ jobs:
           git submodule update --init --recursive
           git rev-parse HEAD
 
-      - name: Apply custom grid and encrypted album cache
+      - name: Apply custom grid and offline album gallery
         run: |
           python3 custom/apply.py source
           cmp custom/nearby.check.ts source/src/lib/grid/nearby.check.ts
@@ -52,7 +52,7 @@ jobs:
           git -C source diff --stat
           git -C source add -- src/lib/grid/grid-state.svelte.ts src/lib/grid/nearby.ts 'src/routes/(protected)/(navbar)/(root)/+page.svelte' 'src/routes/(protected)/(navbar)/(root)/Grid.svelte'
           git -C source diff --cached --check
-          git -C source -c user.name='Custom build' -c user.email='custom-build@users.noreply.github.com' -c commit.gpgsign=false commit -m 'Apply custom grid and encrypted album cache'
+          git -C source -c user.name='Custom build' -c user.email='custom-build@users.noreply.github.com' -c commit.gpgsign=false commit -m 'Apply custom grid and offline album gallery'
           test -z "$(git -C source status --porcelain)"
 
       - name: Install Nix
