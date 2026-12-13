@@ -152,18 +152,16 @@ for filename in ('nearby.ts','nearby.check.ts'):
     shutil.copyfile(HERE/filename, state.parent/filename)
 print('Applied custom nearby grid to pinned source.')
 
-# Received Albums: read existing chat history; always respect current access.
+# Received Albums: read existing chat history.
 route = ROOT/"src/routes/(protected)/(navbar)/received-albums/+page.svelte"
 if route.exists(): raise RuntimeError('Received albums route already exists')
 route.parent.mkdir(parents=True, exist_ok=True)
-route.write_text("<script lang=\"ts\">\n\timport { onDestroy } from \"svelte\";\n\timport { accountEpoch, isAccountEpochCurrent } from \"#lib/api/account-caches.ts\";\n\timport { getConversations } from \"#lib/api/messaging/conversations.ts\";\n\timport { getConversationMessages, getSingleMessage } from \"#lib/api/messaging/messages.ts\";\n\timport { forgetAlbumSlides, loadAlbumSlides, openAlbumLightbox } from \"#lib/components/album/album-lightbox.ts\";\n\timport { matureContentCovered } from \"#lib/components/mature-content/mature-content.ts\";\n\timport PageTitle from \"#lib/components/shared/PageTitle.svelte\";\n\timport type { ApiResponseMessage } from \"#lib/model/messaging/messages.ts\";\n\timport type { PageData } from \"./$types\";\n\n\tlet { data }: { data: PageData } = $props();\n\ttype AlbumMessage = Extract<ApiResponseMessage, {type: \"Album\" | \"ExpiringAlbum\" | \"ExpiringAlbumV2\"}>;\n\ttype Entry = { albumId: number; conversationId: string; messageId: string; sender: string; timestamp: number; status: \"available\" | \"unavailable\" | \"unknown\" };\n\ttype Chat = { id: string; name: string; cursor?: string; done: boolean };\n\tlet entries = $state<Entry[]>([]);\n\tlet chats = $state<Chat[]>([]);\n\tlet inboxPage = $state<number | null>(1);\n\tlet busy = $state(false);\n\tlet notice = $state(\"\");\n\tlet selected = $state(\"\");\n\tlet query = $state(\"\");\n\tlet availableOnly = $state(false);\n\tconst epoch = accountEpoch();\n\tlet destroyed = false;\n\tlet viewer: AbortController | null = null;\n\tconst active = () => !destroyed && isAccountEpochCurrent(epoch);\n\tonDestroy(() => { destroyed = true; viewer?.abort(); });\n\n\tfunction isAlbum(m: ApiResponseMessage): m is AlbumMessage {\n\t\treturn m.type === \"Album\" || m.type === \"ExpiringAlbum\" || m.type === \"ExpiringAlbumV2\";\n\t}\n\tfunction isAvailable(m: AlbumMessage): boolean {\n\t\tconst now = Date.now();\n\t\treturn !m.unsent && m.body.isViewable &&\n\t\t\t(m.body.expiresAt === null || m.body.expiresAt > now) &&\n\t\t\t(m.body.viewableUntil == null || m.body.viewableUntil > now);\n\t}\n\tfunction add(m: ApiResponseMessage, sender: string) {\n\t\tif (!isAlbum(m) || m.unsent || m.senderId === data.ourProfileId ||\n\t\t\tm.body.ownerProfileId === data.ourProfileId) return;\n\t\tconst entry: Entry = { albumId: m.body.albumId, conversationId: m.conversationId,\n\t\t\tmessageId: m.messageId, sender, timestamp: m.timestamp,\n\t\t\tstatus: isAvailable(m) ? \"available\" : \"unavailable\" };\n\t\tconst index = entries.findIndex(e => e.albumId === entry.albumId && e.conversationId === entry.conversationId);\n\t\tif (index === -1) entries = [...entries, entry];\n\t\telse if (entries[index]!.timestamp <= entry.timestamp) entries = entries.with(index, entry);\n\t}\n\tasync function scanChat(chat: Chat) {\n\t\tif (chat.done) return;\n\t\tconst result = await getConversationMessages({ conversationId: chat.id, ...(chat.cursor === undefined ? {} : {pageKey: chat.cursor}) });\n\t\tif (!active()) return;\n\t\tfor (const m of result.messages) add(m, result.profile.name || chat.name);\n\t\tconst cursor = result.messages.at(-1)?.messageId;\n\t\tconst index = chats.findIndex(c => c.id === chat.id);\n\t\tif (index !== -1) chats = chats.with(index, {...chat, cursor: cursor ?? chat.cursor, done: cursor === undefined || cursor === chat.cursor});\n\t}\n\tasync function scanNext() {\n\t\tif (busy) return;\n\t\tbusy = true; notice = \"\";\n\t\ttry {\n\t\t\tlet batch = chats.filter(c => c.cursor === undefined && !c.done).slice(0, 5);\n\t\t\tif (batch.length === 0 && inboxPage !== null) {\n\t\t\t\tconst page = inboxPage;\n\t\t\t\tconst response = await getConversations({ page });\n\t\t\t\tif (!active()) return;\n\t\t\t\tconst seen = new Set(chats.map(c => c.id));\n\t\t\t\tchats = [...chats, ...response.entries.filter(c => !seen.has(c.data.conversationId)).map(c => ({id: c.data.conversationId, name: c.data.name || \"Profile\", done:false}))];\n\t\t\t\tinboxPage = response.nextPage === page || !response.nextPage ? null : response.nextPage;\n\t\t\t\tbatch = chats.filter(c => c.cursor === undefined && !c.done).slice(0,5);\n\t\t\t}\n\t\t\tlet failed = 0;\n\t\t\tfor (const chat of batch) {\n\t\t\t\ttry { await scanChat(chat); } catch { failed++; }\n\t\t\t\tif (!active()) return;\n\t\t\t}\n\t\t\tnotice = failed ? \"Some chats could not be checked. Try again or select a chat.\" : \"Checked \" + batch.length + \" chats.\";\n\t\t} catch { if (active()) notice = \"Could not load chats. Try again.\"; }\n\t\tfinally { if (active()) busy = false; }\n\t}\n\tasync function older() {\n\t\tconst chat = chats.find(c => c.id === selected);\n\t\tif (!chat || chat.done || busy) return;\n\t\tbusy = true; notice = \"\";\n\t\ttry { await scanChat(chat); if (active()) notice = \"Checked another message page.\"; }\n\t\tcatch { if (active()) notice = \"Could not load older messages.\"; }\n\t\tfinally { if (active()) busy = false; }\n\t}\n\tfunction mark(entry: Entry, status: Entry[\"status\"]) {\n\t\tentries = entries.map(e => e.albumId === entry.albumId && e.conversationId === entry.conversationId ? {...e, status} : e);\n\t}\n\tasync function open(entry: Entry) {\n\t\tif (busy || viewer || !active()) return;\n\t\tif (matureContentCovered()) { notice = \"Media is hidden by your content visibility settings.\"; return; }\n\t\tbusy = true; notice = \"\";\n\t\ttry {\n\t\t\tconst { message } = await getSingleMessage({conversationId:entry.conversationId,messageId:entry.messageId});\n\t\t\tif (!active()) return;\n\t\t\tif (!isAlbum(message) || message.body.albumId !== entry.albumId || !isAvailable(message)) {\n\t\t\t\tmark(entry,\"unavailable\"); notice = \"This album is not currently available.\"; return;\n\t\t\t}\n\t\t\tforgetAlbumSlides(entry.albumId);\n\t\t\tconst slides = await loadAlbumSlides(entry.albumId);\n\t\t\tif (!active()) return;\n\t\t\tif (slides.length === 0) { mark(entry,\"unavailable\"); notice = \"No available album items.\"; return; }\n\t\t\tmark(entry,\"available\");\n\t\t\tconst controller = new AbortController(); viewer = controller;\n\t\t\tawait openAlbumLightbox({albumId:entry.albumId,slides,signal:controller.signal,onClosed:()=> { viewer = null; forgetAlbumSlides(entry.albumId); }});\n\t\t} catch { if (active()) { mark(entry,\"unknown\"); notice = \"Could not verify or open this album.\"; } }\n\t\tfinally { if (active()) busy = false; }\n\t}\n\tconst shown = $derived(entries.filter(e => (!availableOnly || e.status === \"available\") && e.sender.toLowerCase().includes(query.trim().toLowerCase())).toSorted((a,b)=>b.timestamp-a.timestamp));\n\tconst moreChats = $derived(inboxPage !== null || chats.some(c => c.cursor === undefined && !c.done));\n</script>\n\n<PageTitle page=\"Received albums\" />\n<main class=\"mx-auto flex w-full max-w-3xl flex-col gap-4 px-4 pt-3 pb-8\">\n\t<div class=\"flex items-center justify-between gap-2\">\n\t\t<h1 class=\"text-xl font-semibold\">Received albums</h1>\n\t\t<a href=\"/chat\" class=\"rounded-full bg-secondary px-4 py-2 text-sm\">Inbox</a>\n\t</div>\n\t<p class=\"text-sm text-muted-foreground\">Find album shares in your existing chats. Viewing always checks current access. No permanent media copies are saved.</p>\n\t<div class=\"flex flex-wrap items-center gap-2\">\n\t\t<button type=\"button\" class=\"rounded-full bg-primary px-4 py-2 text-primary-foreground disabled:opacity-50\" disabled={busy || !moreChats} onclick={() => void scanNext()}>{busy ? \"Checking…\" : \"Scan next 5 chats\"}</button>\n\t\t<input aria-label=\"Search by sender\" placeholder=\"Search by sender\" class=\"min-w-0 flex-1 rounded-full bg-secondary px-4 py-2\" bind:value={query} />\n\t</div>\n\t<label class=\"flex items-center gap-2 text-sm\"><input type=\"checkbox\" bind:checked={availableOnly} /> Available at last check</label>\n\t{#if chats.length}\n\t\t<div class=\"flex flex-wrap items-center gap-2\">\n\t\t\t<select aria-label=\"Chat for older messages\" class=\"min-w-0 flex-1 rounded-full bg-secondary px-3 py-2 text-sm\" bind:value={selected}>\n\t\t\t\t<option value=\"\">Choose chat for older messages</option>\n\t\t\t\t{#each chats as chat (chat.id)}<option value={chat.id}>{chat.name}{chat.done ? \" (end)\" : \"\"}</option>{/each}\n\t\t\t</select>\n\t\t\t<button type=\"button\" disabled={busy || !selected || chats.find(c=>c.id===selected)?.done} class=\"rounded-full bg-secondary px-3 py-2 text-sm disabled:opacity-50\" onclick={() => void older()}>Older messages</button>\n\t\t</div>\n\t{/if}\n\t<p role=\"status\" class=\"text-sm text-muted-foreground\">{notice || entries.length + \" album shares found\"}</p>\n\t{#if shown.length === 0}\n\t\t<p class=\"py-8 text-center text-muted-foreground\">No matching album shares yet.</p>\n\t{:else}\n\t\t{#each shown as entry (entry.conversationId + \":\" + entry.albumId)}\n\t\t\t<div class=\"flex flex-col gap-2 rounded-xl bg-secondary/50 p-3\">\n\t\t\t\t<div class=\"flex items-center justify-between gap-2\">\n\t\t\t\t\t<span class=\"min-w-0 truncate font-semibold\">{entry.sender}</span>\n\t\t\t\t\t<span class=\"text-xs text-muted-foreground\">{new Date(entry.timestamp).toLocaleDateString()}</span>\n\t\t\t\t</div>\n\t\t\t\t<p class=\"text-xs text-muted-foreground\">{entry.status === \"available\" ? \"Available at last check\" : entry.status === \"unavailable\" ? \"Not available at last check\" : \"Access not verified\"}</p>\n\t\t\t\t<div class=\"flex gap-2\">\n\t\t\t\t\t<button type=\"button\" disabled={busy} class=\"flex-1 rounded-full bg-primary px-3 py-2 text-sm text-primary-foreground disabled:opacity-50\" onclick={() => void open(entry)}>Check &amp; open</button>\n\t\t\t\t\t<a class=\"flex-1 rounded-full bg-secondary px-3 py-2 text-center text-sm\" href={\"/chat/\" + encodeURIComponent(entry.conversationId)}>Open chat</a>\n\t\t\t\t</div>\n\t\t\t</div>\n\t\t{/each}\n\t{/if}\n</main>\n")
+shutil.copyfile(HERE/'album/received-albums.svelte', route)
 header = ROOT/"src/routes/(protected)/(navbar)/(root)/top-bar/TopBar.svelte"
 header.write_text(replace(header.read_text(), 'class="flex h-9 items-center justify-center"', 'class="flex h-9 items-center justify-between"'))
 header.write_text(replace(header.read_text(), '</span>\n\t\t\t</div>\n\t\t\t<LocationChange wide />', '</span>\n\t\t\t\t<a href="/received-albums" class="rounded-full bg-secondary px-3 py-1.5 text-sm">Albums</a>\n\t\t\t</div>\n\t\t\t<LocationChange wide />'))
-lightbox = ROOT/"src/lib/components/album/album-lightbox.ts"
-lightbox.write_text(replace(lightbox.read_text(), 'const album = await getAlbumContent(albumId);', 'const album = await getAlbumContent(albumId);\n\tif (!album.albumViewable) throw new Error("Album is no longer available");'))
-subprocess.run(['git','-C',str(ROOT),'add','--',str(route.relative_to(ROOT)),str(header.relative_to(ROOT)),str(lightbox.relative_to(ROOT))],check=True)
-print('Added Received Albums gallery with access checks and chat links.')
+subprocess.run(['git','-C',str(ROOT),'add','--',str(route.relative_to(ROOT)),str(header.relative_to(ROOT))],check=True)
+print('Added Received Albums gallery with chat links.')
 
 # v2.1–v2.4 incremental improvements, pinned source only.
 changed = []
@@ -182,7 +180,7 @@ changed.append(p)
 p = ROOT/"src/lib/chat/opened-albums.ts"
 assert not p.exists(), str(p)
 p.parent.mkdir(parents=True, exist_ok=True)
-p.write_text("import z from \"zod\";\nimport { registerAccountCache } from \"#lib/api/account-caches.ts\";\nimport { signedInProfileIdSnapshot } from \"#lib/api/current-session.ts\";\n\nconst entrySchema = z.object({\n\talbumId: z.number().int().nonnegative(),\n\tconversationId: z.string().min(1).max(200),\n\tmessageId: z.string().min(1).max(200),\n\tsender: z.string().max(200),\n\ttimestamp: z.number().finite().nonnegative(),\n});\nexport type OpenedAlbum = z.infer<typeof entrySchema> & { status: \"available\" | \"unavailable\" | \"unknown\" };\nconst prefix = \"open-grind:album-history:v1:\";\nconst limit = 1000;\nfunction key() {\n\tconst id = signedInProfileIdSnapshot();\n\treturn id === null ? null : prefix + id;\n}\nfunction read(): z.infer<typeof entrySchema>[] {\n\ttry {\n\t\tconst k = key();\n\t\tif (k === null) return [];\n\t\tconst raw: unknown = JSON.parse(localStorage.getItem(k) ?? \"[]\");\n\t\tif (!Array.isArray(raw)) return [];\n\t\treturn raw.slice(-limit).flatMap(item => {\n\t\t\tconst parsed = entrySchema.safeParse(item);\n\t\t\treturn parsed.success ? [parsed.data] : [];\n\t\t});\n\t} catch { return []; }\n}\nfunction write(entries: z.infer<typeof entrySchema>[]): boolean {\n\ttry {\n\t\tconst k = key();\n\t\tif (k === null) return false;\n\t\tlocalStorage.setItem(k, JSON.stringify(entries.slice(-limit)));\n\t\treturn true;\n\t} catch { return false; }\n}\nexport function rememberOpenedAlbum(entry: OpenedAlbum): boolean {\n\tconst parsed = entrySchema.safeParse(entry);\n\tif (!parsed.success) return false;\n\tconst entries = read().filter(e => e.albumId !== entry.albumId || e.conversationId !== entry.conversationId);\n\treturn write([...entries, parsed.data]);\n}\nexport function openedAlbums(): OpenedAlbum[] {\n\treturn read().map(entry => ({ ...entry, status: \"unknown\" }));\n}\nexport function clearOpenedAlbums(): boolean {\n\ttry {\n\t\tconst k = key();\n\t\tif (k !== null) localStorage.removeItem(k);\n\t\treturn true;\n\t} catch { return false; }\n}\nregisterAccountCache({ reset: () => {\n\ttry {\n\t\tfor (const k of Object.keys(localStorage)) if (k.startsWith(prefix)) localStorage.removeItem(k);\n\t} catch { /* Storage unavailable. */ }\n}});\n")
+shutil.copyfile(HERE/'album/opened-albums.ts', p)
 changed.append(p)
 
 p = ROOT/"src/routes/(protected)/(navbar)/message-search/+page.svelte"
@@ -238,9 +236,9 @@ changed.append(p)
 
 p = ROOT/"src/routes/(protected)/chat/[conversationId]/messages/message/AlbumMessage.svelte"
 x = p.read_text()
-x = replace(x, "import AlbumPreview from", "import { rememberOpenedAlbum } from \"#lib/chat/opened-albums.ts\";\n\timport { getConversationState } from \"../../conversation-state.svelte\";\n\timport type { ApiResponseMessage } from \"#lib/model/messaging/messages.ts\";\n\timport AlbumPreview from")
+x = replace(x, "import AlbumPreview from", "import { persistentOwner } from \"#lib/chat/album-cache.ts\";\n\timport { rememberOpenedAlbum } from \"#lib/chat/opened-albums.ts\";\n\timport { getConversationState } from \"../../conversation-state.svelte\";\n\timport type { ApiResponseMessage } from \"#lib/model/messaging/messages.ts\";\n\timport AlbumPreview from")
 x = replace(x, "let { message }: { message: AlbumMessage[\"body\"] } = $props();", "let { message, original }: { message: AlbumMessage[\"body\"]; original?: ApiResponseMessage } = $props();\n\tconst conversationState = getConversationState();")
-x = replace(x, "\t\tonexpired={renewMedia}", "\t\tonexpired={renewMedia}\n\t\tonopened={() => { if (original && !album.isOurAlbum && !original.unsent) rememberOpenedAlbum({ albumId: message.albumId, conversationId: original.conversationId, messageId: original.messageId, timestamp: original.timestamp, sender: conversationState().profile?.name || \"Profile\", status: \"unknown\" }); }}")
+x = replace(x, "\t\tonexpired={renewMedia}", "\t\tonexpired={renewMedia}\n\t\tcacheOwner={persistentOwner(original)}\n\t\tonopened={() => { if (original && !album.isOurAlbum && !original.unsent) rememberOpenedAlbum({ cacheOwner: persistentOwner(original), albumId: message.albumId, conversationId: original.conversationId, messageId: original.messageId, timestamp: original.timestamp, sender: conversationState().profile?.name || \"Profile\", status: \"unknown\" }); }}")
 p.write_text(x)
 changed.append(p)
 
@@ -253,16 +251,6 @@ changed.append(p)
 p = ROOT/"src/routes/(protected)/chat/[conversationId]/messages/message/album-message.svelte.ts"
 x = p.read_text()
 x = replace(x, "if (this.#peerProfileId === null) return viewable;", "if (!this.isOurAlbum || this.#peerProfileId === null) return viewable;")
-p.write_text(x)
-changed.append(p)
-
-p = ROOT/"src/routes/(protected)/(navbar)/received-albums/+page.svelte"
-x = p.read_text()
-x = replace(x, "import { getConversations }", "import { clearOpenedAlbums, openedAlbums, rememberOpenedAlbum } from \"#lib/chat/opened-albums.ts\";\n\timport { getConversations }")
-x = replace(x, "let entries = $state<Entry[]>([]);", "let entries = $state<Entry[]>(openedAlbums());")
-x = replace(x, "mark(entry,\"available\");", "mark(entry,\"available\");\n\t\t\trememberOpenedAlbum(entry);")
-x = replace(x, "No permanent media copies are saved.", "Opened album history stays on this device after restart. Media is temporary; access is checked before viewing.")
-x = replace(x, "pb-8\">", "pb-nav-clear\">")
 p.write_text(x)
 changed.append(p)
 
@@ -356,40 +344,6 @@ changed.append(p)
 subprocess.run(['git','-C',str(ROOT),'add','--',*[str(p.relative_to(ROOT)) for p in changed]],check=True)
 print('Applied compact Browse and direction-aware header hiding.')
 
-# Persist album index only; do not persist private media or signed URLs.
-p = ROOT/"src/routes/(protected)/(navbar)/received-albums/+page.svelte"
-x = p.read_text()
-x = replace(x, "if (index === -1) entries = [...entries, entry];\n\t\telse if (entries[index]!.timestamp <= entry.timestamp) entries = entries.with(index, entry);", "if (index === -1) { entries = [...entries, entry]; rememberOpenedAlbum(entry); }\n\t\telse if (entries[index]!.timestamp <= entry.timestamp) { entries = entries.with(index, entry); rememberOpenedAlbum(entry); }")
-x = replace(x, "<p role=\"status\" class=\"text-sm text-muted-foreground\">", "<div class=\"flex justify-end\"><button type=\"button\" class=\"text-xs text-muted-foreground underline\" disabled={busy} onclick={() => { if (clearOpenedAlbums()) { entries = []; chats = []; inboxPage = 1; selected = \"\"; notice = \"Album history cleared.\"; } else notice = \"Could not clear stored history.\"; }}>Clear history</button></div>\n\t<p role=\"status\" class=\"text-sm text-muted-foreground\">")
-x = replace(x, "rememberOpenedAlbum(entry);\n\t\t\tconst controller", "if (!rememberOpenedAlbum(entry)) notice = \"History could not be saved to device storage.\";\n\t\t\tconst controller")
-p.write_text(x)
-subprocess.run(['git','-C',str(ROOT),'add','--',str(p.relative_to(ROOT))],check=True)
-
-# Album access diagnostics and retry directly in conversation (no permission bypass).
-changed = []
-p = ROOT/"src/lib/chat/album-access.ts"
-assert not p.exists(), str(p)
-p.write_text("import { httpStatusOf } from \"#lib/api/api-error.ts\";\nimport { getSingleMessage } from \"#lib/api/messaging/messages.ts\";\nimport { accountEpoch, isAccountEpochCurrent } from \"#lib/api/account-caches.ts\";\nimport { forgetAlbumSlides, loadAlbumSlides, type AlbumSlide } from \"#lib/components/album/album-lightbox.ts\";\nimport type { ApiResponseMessage } from \"#lib/model/messaging/messages.ts\";\n\nexport class AlbumAccessError extends Error {\n\tconstructor(readonly reason: \"expired\" | \"removed\" | \"denied\" | \"empty\" | \"cancelled\", message: string) { super(message); }\n}\nexport function checkAlbumMessage(message: ApiResponseMessage, albumId: number, now = Date.now()): void {\n\tif (message.unsent || (message.type !== \"Album\" && message.type !== \"ExpiringAlbum\" && message.type !== \"ExpiringAlbumV2\") || message.body.albumId !== albumId)\n\t\tthrow new AlbumAccessError(\"removed\", \"The album message is no longer available.\");\n\tconst body = message.body;\n\tif ((body.expiresAt !== null && body.expiresAt <= now) || (body.viewableUntil != null && body.viewableUntil <= now))\n\t\tthrow new AlbumAccessError(\"expired\", \"The server-reported viewing period has ended.\");\n\tif (!body.isViewable)\n\t\tthrow new AlbumAccessError(\"denied\", \"The server currently marks this album unavailable. It does not specify whether the reason is the album limit or revoked access.\");\n}\nexport function describeAlbumAccessError(error: unknown): string {\n\tif (error instanceof AlbumAccessError) return error.message;\n\tconst status = httpStatusOf(error);\n\tif (status === 403) return \"Server denied access (403). Album limit or revoked access could not be distinguished.\";\n\tif (status === 404 || status === 410) return \"Album or message unavailable on server (\" + status + \").\";\n\tif (status === 429) return \"Too many requests. Try again later.\";\n\tif (status !== null) return \"Album check failed (HTTP \" + status + \").\";\n\tif (error instanceof Error && error.message === \"Album is no longer available\")\n\t\treturn \"Album content is marked unavailable by the server. Reason unspecified.\";\n\treturn \"Could not verify access. Check your connection and try again.\";\n}\nexport async function checkAndLoadAlbum({albumId, conversationId, messageId, signal}: {albumId:number; conversationId:string; messageId:string; signal?:AbortSignal}): Promise<AlbumSlide[]> {\n\tconst epoch = accountEpoch();\n\tconst ensureActive = () => {\n\t\tif (signal?.aborted || !isAccountEpochCurrent(epoch))\n\t\t\tthrow new AlbumAccessError(\"cancelled\", \"Album check cancelled.\");\n\t};\n\tensureActive();\n\tconst {message} = await getSingleMessage({conversationId,messageId});\n\tensureActive();\n\tcheckAlbumMessage(message, albumId);\n\tforgetAlbumSlides(albumId);\n\tconst slides = await loadAlbumSlides(albumId);\n\tensureActive();\n\tif (!slides.length) throw new AlbumAccessError(\"empty\",\"No available album items.\");\n\treturn slides;\n}\n")
-changed.append(p)
-p = ROOT/"src/routes/(protected)/chat/[conversationId]/messages/message/AlbumMessage.svelte"
-x = p.read_text()
-x = replace(x, "<script lang=\"ts\">", "<script lang=\"ts\">\n\timport { onDestroy } from \"svelte\";\n\timport { checkAndLoadAlbum, describeAlbumAccessError } from \"#lib/chat/album-access.ts\";\n\timport { forgetAlbumSlides, openAlbumLightbox } from \"#lib/components/album/album-lightbox.ts\";\n\timport { matureContentCovered } from \"#lib/components/mature-content/mature-content.ts\";")
-x = replace(x, "const album = new AlbumMessageState({ message: () => message });", "const album = new AlbumMessageState({ message: () => message });\n\tlet checking = $state(false);\n\tlet accessNotice = $state(\"\");\n\tlet pending: AbortController | null = null;\n\tonDestroy(() => pending?.abort());\n\tasync function checkOpen() {\n\t\tif (checking || !original || media.clone || album.isOurAlbum) return;\n\t\tif (matureContentCovered()) { accessNotice = \"Media is hidden by your content visibility settings.\"; return; }\n\t\tconst controller = new AbortController();\n\t\tpending = controller;\n\t\tchecking = true; accessNotice = \"\";\n\t\tconst albumId = message.albumId;\n\t\ttry {\n\t\t\tconst slides = await checkAndLoadAlbum({albumId, conversationId: original.conversationId, messageId: original.messageId, signal:controller.signal});\n\t\t\tif (controller.signal.aborted) return;\n\t\t\trememberOpenedAlbum({albumId,conversationId:original.conversationId,messageId:original.messageId,timestamp:original.timestamp,sender:conversationState().profile?.name || \"Profile\",status:\"unknown\"});\n\t\t\tawait openAlbumLightbox({albumId,slides,signal:controller.signal,onClosed:()=>forgetAlbumSlides(albumId)});\n\t\t} catch (error) { if (!controller.signal.aborted) accessNotice = describeAlbumAccessError(error); }\n\t\tfinally { if (!controller.signal.aborted) { checking = false; pending = null; } }\n\t}")
-x = replace(x, "<LockedMedia class={media.cornerClass} />", "<LockedMedia class={media.cornerClass} />\n\t\t{#if original && !media.clone && !album.isOurAlbum}\n\t\t\t<div class=\"absolute inset-x-1 bottom-1 z-2 flex flex-col gap-1 rounded-lg bg-background/95 p-1.5\">\n\t\t\t\t<button type=\"button\" class=\"min-h-10 rounded-lg bg-secondary px-2 text-xs font-medium disabled:opacity-50\" disabled={checking} onclick={(event) => { event.stopPropagation(); void checkOpen(); }}>{checking ? \"Checking…\" : \"Check & open album\"}</button>\n\t\t\t\t{#if accessNotice}<p role=\"status\" class=\"max-h-24 overflow-auto break-words text-xs\">{accessNotice}</p>{/if}\n\t\t\t</div>\n\t\t{/if}")
-p.write_text(x)
-changed.append(p)
-
-p = ROOT/"src/routes/(protected)/(navbar)/received-albums/+page.svelte"
-x = p.read_text()
-x = replace(x, "import { getConversationMessages, getSingleMessage } from \"#lib/api/messaging/messages.ts\";", "import { getConversationMessages } from \"#lib/api/messaging/messages.ts\";\n\timport { AlbumAccessError, checkAndLoadAlbum, describeAlbumAccessError } from \"#lib/chat/album-access.ts\";")
-x = replace(x, "import { forgetAlbumSlides, loadAlbumSlides, openAlbumLightbox }", "import { forgetAlbumSlides, openAlbumLightbox }")
-x = replace(x, "const { message } = await getSingleMessage({conversationId:entry.conversationId,messageId:entry.messageId});\n\t\t\tif (!active()) return;\n\t\t\tif (!isAlbum(message) || message.body.albumId !== entry.albumId || !isAvailable(message)) {\n\t\t\t\tmark(entry,\"unavailable\"); notice = \"This album is not currently available.\"; return;\n\t\t\t}\n\t\t\tforgetAlbumSlides(entry.albumId);\n\t\t\tconst slides = await loadAlbumSlides(entry.albumId);", "const slides = await checkAndLoadAlbum({albumId:entry.albumId,conversationId:entry.conversationId,messageId:entry.messageId});")
-x = replace(x, "catch { if (active()) { mark(entry,\"unknown\"); notice = \"Could not verify or open this album.\"; } }", "catch (error) { if (active()) { mark(entry,error instanceof AlbumAccessError && error.reason !== \"cancelled\" ? \"unavailable\" : \"unknown\"); notice = describeAlbumAccessError(error); } }")
-p.write_text(x)
-changed.append(p)
-
-subprocess.run(['git','-C',str(ROOT),'add','--',*[str(p.relative_to(ROOT)) for p in changed]],check=True)
-
 # Explicit user-imported attachments only; no private-album download or access bypass.
 changed = []
 p = ROOT/"src/lib/chat/local-attachments.ts"
@@ -470,3 +424,88 @@ p.write_text(x)
 changed.append(p)
 
 subprocess.run(['git','-C',str(ROOT),'add','--',*[str(p.relative_to(ROOT)) for p in changed]],check=True)
+# Eligible received albums use the existing iOS media proxy and Keychain.
+changed = []
+for name, destination in {
+    "album-cache.ts": "src/lib/chat/album-cache.ts",
+    "album-cache.test.ts": "src/lib/chat/album-cache.test.ts",
+    "album_disk.rs": "src-tauri/src/storage/album_disk.rs",
+    "album.rs": "src-tauri/src/media/stream/album.rs",
+}.items():
+    target = ROOT / destination
+    if target.exists():
+        raise RuntimeError(f"Unexpected cache module: {target}")
+    shutil.copyfile(HERE / "album" / name, target)
+    changed.append(target)
+
+
+def patch_album(path, *edits):
+    target = ROOT / path
+    text = target.read_text(encoding="utf-8")
+    for before, after in edits:
+        text = replace(text, before, after)
+    target.write_text(text, encoding="utf-8")
+    changed.append(target)
+
+
+patch_album("src/lib/components/album/AlbumPreview.svelte",
+    ("\t\tonopened,\n", "\t\tonopened,\n\t\tcacheOwner,\n"),
+    ("onopened?: () => void;", "onopened?: () => void;\n\t\tcacheOwner?: number;"),
+    ("loadAlbumSlides(albumId)", """const loading = cacheOwner === undefined
+			? loadAlbumSlides(albumId)
+			: loadAlbumSlides(albumId, cacheOwner);
+		loading"""))
+
+patch_album("src/lib/components/album/album-lightbox.ts",
+    ('import { mount } from "svelte";', '''import { mount } from "svelte";
+import { albumMediaUrl } from "#lib/chat/album-cache.ts";'''),
+    ("function loadAlbumSlides(albumId: number)", "function loadAlbumSlides(albumId: number, cacheOwner?: number)"),
+    ("const cached = slidesByAlbum.get(albumId);",
+     "const cached = cacheOwner === undefined ? slidesByAlbum.get(albumId) : undefined;"),
+    ("const url = proxyMediaUrl(slide.url, { as: kind });",
+     """const src = proxyMediaUrl(slide.url, { as: kind });
+			const url = albumMediaUrl(src, album, slide,
+				album.albumId === albumId && isAccountEpochCurrent(epoch) ? cacheOwner : undefined);"""),
+    ("if (!forgottenMeanwhile && ready.length", "if (cacheOwner === undefined && !forgottenMeanwhile && ready.length"))
+
+# Compile native cache tests on the default macOS and Linux test targets too.
+cache_cfg = '#[cfg(any(target_os = "ios", all(test, any(target_os = "linux", all(target_os = "macos", not(feature = "keychain"))))))]'
+patch_album("src-tauri/src/storage/mod.rs",
+    ("mod sealed;", "mod sealed;\n" + cache_cfg + "\npub(crate) mod album_disk;"),
+    ("const ACCOUNTS: [&str; 4] = [", 'const ACCOUNTS: [&str; 5] = [\n\t"received-albums-v1",'))
+patch_album("src-tauri/src/storage/sealed.rs",
+    ("\tfn seal(\n", "\tpub(super) fn seal(\n"),
+    ("\tfn open(&self, account:", "\tpub(super) fn open(&self, account:"))
+patch_album("src-tauri/src/media/stream/mod.rs",
+    ("mod adapter;", "mod adapter;\n" + cache_cfg + "\npub(crate) mod album;"))
+patch_album("src-tauri/src/media/mod.rs",
+    ("mod stream;", "mod stream;\n#[cfg(target_os = \"ios\")]\npub(crate) use stream::album;"),
+    ("\t\tserve(app, decode_target(request.uri().path()), range, is_head).await",
+     '''		let target = decode_target(request.uri().path());
+		#[cfg(target_os = "ios")]
+		let local = match (target.as_ref(), request.uri().query()) {
+			(Some(item), Some(query)) if !cfg!(demo) =>
+				album::serve(app, item, query, range.as_deref(), is_head).await,
+			_ => None,
+		};
+		#[cfg(not(target_os = "ios"))]
+		let local = None;
+		match local {
+			Some(response) => response,
+			None => serve(app, target, range, is_head).await,
+		}'''))
+patch_album("src-tauri/src/lib.rs",
+    ("storage::init_install_key(app.path().app_local_data_dir()?);",
+     '''storage::init_install_key(app.path().app_local_data_dir()?);
+            #[cfg(target_os = "ios")]
+            media::album::init(app.path().app_local_data_dir()?);'''))
+patch_album("src-tauri/src/api/auth.rs",
+    ("media.forget_everything().await;", '''media.forget_everything().await;
+	#[cfg(target_os = "ios")]
+	if !cfg!(demo) {
+		crate::media::album::clear().await;
+	}'''))
+
+subprocess.run(['git', '-C', str(ROOT), 'add', '--',
+                *[str(p.relative_to(ROOT)) for p in changed]], check=True)
+print('Applied encrypted received album cache.')

@@ -6,6 +6,7 @@ on:
   push:
     branches:
       - custom/nearby-grid
+      - codex/album-disk-cache
     paths:
       - 'custom/**'
       - '.github/workflows/build-ios.yml'
@@ -42,7 +43,7 @@ jobs:
           git submodule update --init --recursive
           git rev-parse HEAD
 
-      - name: Apply custom nearby grid
+      - name: Apply custom grid and encrypted album cache
         run: |
           python3 custom/apply.py source
           cmp custom/nearby.check.ts source/src/lib/grid/nearby.check.ts
@@ -51,7 +52,7 @@ jobs:
           git -C source diff --stat
           git -C source add -- src/lib/grid/grid-state.svelte.ts src/lib/grid/nearby.ts 'src/routes/(protected)/(navbar)/(root)/+page.svelte' 'src/routes/(protected)/(navbar)/(root)/Grid.svelte'
           git -C source diff --cached --check
-          git -C source -c user.name='Custom build' -c user.email='custom-build@users.noreply.github.com' -c commit.gpgsign=false commit -m 'Apply custom nearby grid'
+          git -C source -c user.name='Custom build' -c user.email='custom-build@users.noreply.github.com' -c commit.gpgsign=false commit -m 'Apply custom grid and encrypted album cache'
           test -z "$(git -C source status --porcelain)"
 
       - name: Install Nix
@@ -83,6 +84,7 @@ jobs:
             test -f src-tauri/.patched/http2/Cargo.toml
             cargo metadata --locked --format-version 1 --manifest-path src-tauri/Cargo.toml > /dev/null
             bun run check
+            bun x vitest run src/lib/chat/album-cache.test.ts src/lib/components/album
             bun run build
           '
           git diff --exit-code
