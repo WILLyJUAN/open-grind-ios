@@ -274,3 +274,84 @@ changed.append(p)
 
 subprocess.run(['git','-C',str(ROOT),'add','--',*[str(p.relative_to(ROOT)) for p in changed]],check=True)
 print('Added smart nearby, album history, timer selector and message search.')
+
+# Compact Browse v2.5: respect system safe areas, hide full header on downward scroll.
+changed = []
+p = ROOT/"src/routes/(protected)/(navbar)/(root)/browse-chrome.ts"
+assert not p.exists(), str(p)
+p.write_text("export type BrowseChromeState = { top:number; direction:number; travel:number; collapsed:boolean };\nexport const initialBrowseChrome: BrowseChromeState = {top:0,direction:0,travel:0,collapsed:false};\nexport function nextChrome(prev: BrowseChromeState, rawTop: number, maxTop: number): BrowseChromeState {\n const top = Math.max(0, Math.min(rawTop, Math.max(0, maxTop)));\n if (top <= 8) return {top, direction:0, travel:0, collapsed:false};\n const delta = top - prev.top;\n if (delta === 0) return prev;\n const direction = Math.sign(delta);\n const travel = Math.min(200, (direction === prev.direction ? prev.travel : 0) + Math.abs(delta));\n let collapsed = prev.collapsed;\n if (direction > 0 && top >= 124 && travel >= 24) collapsed = true;\n if (direction < 0 && travel >= 16) collapsed = false;\n return {top,direction,travel,collapsed};\n}\n")
+changed.append(p)
+
+p = ROOT/"src/routes/(protected)/(navbar)/(root)/browse-chrome.test.ts"
+assert not p.exists(), str(p)
+p.write_text("import { describe, expect, it } from \"vitest\";\nimport { initialBrowseChrome, nextChrome } from \"./browse-chrome\";\ndescribe(\"compact browse chrome\", () => {\n\tit(\"initial small scroll stays visible\", () => {\n\t\tlet state = initialBrowseChrome;\n\t\tfor (const top of [10,35,60]) state = nextChrome(state, top, 500);\n\t\texpect(state.collapsed).toBe(false);\n\t});\n\tit(\"scroll down hides all filters\", () => {\n\t\tlet state = initialBrowseChrome;\n\t\tfor (const top of [20,80,124]) state = nextChrome(state, top, 500);\n\t\texpect(state.collapsed).toBe(true);\n\t});\n\tit(\"minor scroll jitter stays hidden\", () => {\n\t\tlet state = initialBrowseChrome;\n\t\tfor (const top of [140,136,140,135]) state = nextChrome(state, top, 500);\n\t\texpect(state.collapsed).toBe(true);\n\t});\n\tit(\"scroll up reopens\", () => {\n\t\tlet state = initialBrowseChrome;\n\t\tfor (const top of [150,145,132]) state = nextChrome(state, top, 500);\n\t\texpect(state.collapsed).toBe(false);\n\t});\n\tit(\"return to top resets\", () => {\n\t\tlet state = initialBrowseChrome;\n\t\tfor (const top of [150,0]) state = nextChrome(state, top, 500);\n\t\texpect(state.collapsed).toBe(false);\n\t});\n\tit(\"negative bounce stays visible\", () => {\n\t\tlet state = initialBrowseChrome;\n\t\tfor (const top of [-30,0]) state = nextChrome(state, top, 500);\n\t\texpect(state.collapsed).toBe(false);\n\t});\n\tit(\"bottom rubber band does not trigger upward reveal\", () => {\n\t\tlet state = initialBrowseChrome;\n\t\tfor (const top of [500,530,510]) state = nextChrome(state, top, 500);\n\t\texpect(state.collapsed).toBe(true);\n\t});\n\tit(\"reverse jitter does not collapse\", () => {\n\t\tlet state = initialBrowseChrome;\n\t\tfor (const top of [150,120,124,130]) state = nextChrome(state, top, 500);\n\t\texpect(state.collapsed).toBe(false);\n\t});\n});\n")
+changed.append(p)
+p = ROOT/"src/routes/(protected)/(navbar)/(root)/+page.svelte"
+x = p.read_text()
+x = replace(x, "import TopBar from \"./top-bar/TopBar.svelte\";", "import TopBar from \"./top-bar/TopBar.svelte\";\n\timport { initialBrowseChrome, nextChrome } from \"./browse-chrome\";")
+x = replace(x, "let grid: ReturnType<typeof Grid> | undefined = $state();", "let grid: ReturnType<typeof Grid> | undefined = $state();\n\tlet headerCollapsed = $state(false);\n\tlet chrome = initialBrowseChrome;\n\tfunction handleScroll() {\n\t\tconst el = gridContainer;\n\t\tif (!el) return;\n\t\tgridState.scrollY = el.scrollTop;\n\t\tchrome = nextChrome(chrome, el.scrollTop, el.scrollHeight - el.clientHeight);\n\t\theaderCollapsed = chrome.collapsed;\n\t}\n\tfunction showHeader() {\n\t\tchrome = initialBrowseChrome;\n\t\theaderCollapsed = false;\n\t}")
+x = replace(x, "if (gridContainer) gridContainer.scrollTop = 0;", "showHeader();\n\t\t\tif (gridContainer) gridContainer.scrollTop = 0;")
+x = replace(x, "<TopBar />", "<TopBar collapsed={headerCollapsed} />")
+x = replace(x, "class=\"pull-scroller scroll-pt-header-clear-40 scroll-pb-nav-clear\"", "class={[\"pull-scroller scroll-pb-nav-clear\", headerCollapsed ? \"scroll-pt-0\" : \"scroll-pt-header-clear-31\"]}")
+x = replace(x, "onscroll={() =>\n\t\t\t\t\t(gridState.scrollY = gridContainer?.scrollTop ?? 0)}", "onscroll={handleScroll}")
+x = replace(x, "gap-2 px-0 pt-header-clear-40 pb-nav-clear", "gap-1 px-0 pt-header-clear-31 pb-nav-clear")
+x = replace(x, "<a href=\"/right-now\" class=\"absolute end-4 bottom-[calc(var(--nav-clear)+var(--safe-area-bottom)+1rem)] z-10 flex min-h-12 items-center rounded-full bg-secondary px-5 text-sm font-semibold text-secondary-foreground shadow-lg\">{t(\"shell.navBar.tabs.rightNow\")}</a>", "{#if !headerCollapsed}\n\t\t\t\t<a href=\"/right-now\" class=\"absolute end-3 bottom-nav-clear z-10 flex min-h-11 items-center rounded-full bg-secondary px-4 text-sm font-semibold text-secondary-foreground shadow-lg\">{t(\"shell.navBar.tabs.rightNow\")}</a>\n\t\t\t{/if}")
+x = replace(x, "if (keyboardFocused) grid?.focusFirstCard();", "showHeader();\n\t\t\t\t\tif (keyboardFocused) grid?.focusFirstCard();")
+p.write_text(x)
+changed.append(p)
+
+p = ROOT/"src/routes/(protected)/(navbar)/(root)/top-bar/TopBar.svelte"
+x = p.read_text()
+x = replace(x, "let openFilters = $state({ all: false, age: false, position: false });", "let { collapsed = false }: { collapsed?: boolean } = $props();\n\tlet openFilters = $state({ all: false, age: false, position: false });")
+x = replace(x, "<QuickFiltersBar contentClass=\"gap-2 px-4\">", "<QuickFiltersBar compact collapsed={collapsed && !openFilters.all && !openFilters.age && !openFilters.position} contentClass=\"gap-1.5\">")
+x = replace(x, "class=\"flex flex-col gap-2 px-4\"", "class=\"flex flex-col gap-1 px-2\"")
+x = replace(x, "class=\"flex h-9 items-center justify-between\"", "class=\"flex h-9 items-center justify-between\"")
+x = replace(x, "class=\"flex h-full items-center border-b-2 border-foreground px-2 text-lg font-semibold\"", "class=\"flex h-full items-center border-b-2 border-foreground px-1.5 text-base font-semibold\"")
+x = replace(x, "class=\"rounded-full bg-secondary px-3 py-1.5 text-sm\"", "class=\"flex min-h-9 items-center rounded-full bg-secondary px-3 text-sm\"")
+p.write_text(x)
+changed.append(p)
+
+p = ROOT/"src/lib/components/filters/QuickFiltersBar.svelte"
+x = p.read_text()
+x = replace(x, "<script lang=\"ts\">", "<script lang=\"ts\">\n\timport { tick } from \"svelte\";")
+x = replace(x, "import { topChrome } from \"#lib/util/screen-chrome.svelte.ts\";", "import { remeasureScreenChrome, topChrome } from \"#lib/util/screen-chrome.svelte.ts\";")
+x = replace(x, "\t\theader,\n\t\tchildren,", "\t\theader,\n\t\tcompact = false,\n\t\tcollapsed = false,\n\t\tchildren,")
+x = replace(x, "\t\theader?: import(\"svelte\").Snippet;", "\t\theader?: import(\"svelte\").Snippet;\n\t\tcompact?: boolean;\n\t\tcollapsed?: boolean;")
+x = replace(x, "const chips = setQuickFilterChips(new QuickFilterChips());", "const chips = setQuickFilterChips(new QuickFilterChips());\n\t$effect(() => {\n\t\tif (!compact) return;\n\t\t// Recalculate overlay clearance when the fixed header is hidden or restored.\n\t\tconst hidden = collapsed;\n\t\tvoid tick().then(() => { if (hidden === collapsed) remeasureScreenChrome(); });\n\t});")
+x = replace(x, "class=\"fixed top-0 left-0 z-10 w-full px-safe\"", "class={[\"fixed top-0 left-0 z-10 w-full px-safe\", compact && \"transition-[transform,opacity,visibility] duration-200 ease-out motion-reduce:transition-none\", compact && collapsed && \"-translate-y-full opacity-0 invisible pointer-events-none\"]}\n\tinert={compact && collapsed}\n\taria-hidden={compact && collapsed ? true : undefined}\n\tontransitionend={() => { if (compact) remeasureScreenChrome(); }}")
+x = replace(x, "contentClass=\"flex flex-col pt-fixed-header\"", "contentClass={[\"flex flex-col\", compact ? \"pt-[calc(var(--safe-area-top)+0.25rem)]\" : \"pt-fixed-header\"]}")
+x = replace(x, "\"scrollbar-thin -mt-1 flex gap-0.5 overflow-x-auto p-4 pt-1\",", "\"scrollbar-thin flex gap-0.5 overflow-x-auto\",\n\t\t\tcompact ? \"px-2 py-1\" : \"-mt-1 p-4 pt-1\",")
+p.write_text(x)
+changed.append(p)
+
+p = ROOT/"src/lib/components/location-chooser/LocationChange.svelte"
+x = p.read_text()
+x = replace(x, "wide ? \"h-11 w-full justify-start gap-3 rounded-full px-4 text-base\"", "wide ? \"h-9 w-full justify-start gap-2 rounded-full px-3 text-sm\"")
+p.write_text(x)
+changed.append(p)
+
+p = ROOT/"src/lib/components/shared/NavBar.svelte"
+x = p.read_text()
+x = replace(x, "class=\"fixed bottom-0 z-50 w-full pt-2 px-safe pb-fixed-nav\"", "class=\"fixed bottom-0 z-50 w-full pt-1 px-safe pb-[var(--safe-area-bottom)]\"")
+x = replace(x, "class=\"mx-auto flex h-14 w-full max-w-160 items-center gap-0 px-2\"", "class=\"mx-auto flex h-11 w-full max-w-160 items-center gap-0 px-1\"")
+x = replace(x, "[&>a>svg]:size-6!", "[&>a>svg]:size-5!")
+x = replace(x, "\"flex size-12 shrink-0 rounded-full p-1 transition-colors motion-reduce:transition-none\"", "\"flex size-11 shrink-0 rounded-full p-1 transition-colors motion-reduce:transition-none\"")
+p.write_text(x)
+changed.append(p)
+
+p = ROOT/"src/layout.css"
+x = p.read_text()
+x = replace(x, "--nav-height: 4rem;", "--nav-height: 3rem;")
+x = replace(x, "--grid-radius-top: 4px;", "--grid-radius-top: 2px;")
+x = replace(x, "--grid-radius-bottom: 4px;", "--grid-radius-bottom: 2px;")
+p.write_text(x)
+changed.append(p)
+
+p = ROOT/"src/routes/(protected)/(navbar)/(root)/GridProfileMiniCard.svelte"
+x = p.read_text()
+x = replace(x, "class=\"overflow-hidden rounded-[4px]\" {...rest}", "class=\"overflow-hidden rounded-[2px]\" {...rest}")
+p.write_text(x)
+changed.append(p)
+
+subprocess.run(['git','-C',str(ROOT),'add','--',*[str(p.relative_to(ROOT)) for p in changed]],check=True)
+print('Applied compact Browse and direction-aware header hiding.')
