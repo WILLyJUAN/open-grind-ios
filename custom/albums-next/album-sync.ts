@@ -4,7 +4,7 @@ import { signedInProfileIdSnapshot } from "#lib/api/current-session.ts";
 import { getSingleMessage, refreshMessagesById } from "#lib/api/messaging/messages.ts";
 import type { ApiResponseMessage } from "#lib/model/messaging/messages.ts";
 import { currentPlatform } from "#lib/platform/os.ts";
-import { albumCandidateOwner, persistentOwner } from "./album-cache.ts";
+import { albumCandidateOwner, isAlbumShare, persistentOwner } from "./album-cache.ts";
 import { rememberShares, type OpenedAlbum } from "./opened-albums.ts";
 
 export type ShareRef = Pick<OpenedAlbum, "conversationId" | "messageId" | "albumId"> & { owner: number };
@@ -14,7 +14,7 @@ export const hasAlbumDisk = () => !__DEMO__ && currentPlatform() === "ios";
 export const albumKey = (ref: ShareRef) => ref.owner + "/" + ref.albumId;
 export function reference(message: ApiResponseMessage | undefined, fromHistory = false): ShareRef | undefined {
 	const owner = fromHistory ? albumCandidateOwner(message) : persistentOwner(message);
-	if (owner === undefined || message?.type !== "Album") return;
+	if (owner === undefined || !isAlbumShare(message)) return;
 	const { conversationId, messageId } = message;
 	return { owner, conversationId, messageId, albumId: message.body.albumId };
 }
@@ -40,9 +40,9 @@ export async function verifyShare(ref: ShareRef, current: () => boolean) {
 		if (!valid() || messages.length !== 1 || !messages[0] || !matches(messages[0])) return;
 		message = messages[0];
 	}
-	if (message.unsent || (message.type === "Album" && message.body.albumId === ref.albumId && message.senderId === ref.owner))
+	if (message.unsent || (isAlbumShare(message) && message.body.albumId === ref.albumId && message.senderId === ref.owner))
 		rememberShares([message], "Profile");
-	if (message.type !== "Album" || message.body.albumId !== ref.albumId || persistentOwner(message) !== ref.owner) return;
+	if (!isAlbumShare(message) || message.body.albumId !== ref.albumId || persistentOwner(message) !== ref.owner) return;
 	return message;
 }
 

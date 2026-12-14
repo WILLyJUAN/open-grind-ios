@@ -54,7 +54,7 @@ describe("verified gallery", () => {
 		expect(albumCards([{ ...history, owner: 55 }])).toEqual([]);
 	});
 	it.each([
-		{ unsent: true }, { senderId: 9 }, { type: "ExpiringAlbumV2" }, { messageId: "wrong" },
+		{ unsent: true }, { senderId: 9 }, { type: "ExpiringAlbumV2", body: { ...msg.body, expirationType: "ONCE" } }, { messageId: "wrong" },
 		{ conversationId: "elsewhere" }, { body: { ...msg.body, expirationType: "ONCE" } },
 		{ body: { ...msg.body, isViewable: false } }, { body: { ...msg.body, albumId: 11 } },
 	])("rejects stale or restricted source %j", async (change) => {
@@ -193,7 +193,7 @@ it("explains the zero-eligible result without attempting to download a restricte
 	env.batch.mockResolvedValueOnce({ profile, messages: [
 		make("Album", { expirationType: "ONCE" }, 1),
 		make("ExpiringAlbumV2", { expirationType: "ONE_HOUR" }, 2),
-		make("ExpiringAlbum", { expirationType: "INDEFINITE" }, 3),
+		make("ExpiringAlbum", { expirationType: "UNKNOWN" }, 3),
 		make("Album", { isViewable: false }, 4),
 		make("Album", { ownerProfileId: 99 }, 5),
 	] }).mockResolvedValue({ profile, messages: [] });
@@ -253,4 +253,22 @@ it.each([
 	env.fresh.mockResolvedValue({ messages });
 	expect(await openVerified(ref, yes)).toBeUndefined();
 	expect(env.album).not.toHaveBeenCalled();
+});
+
+it.each(["ExpiringAlbum", "ExpiringAlbumV2"])("saves when a legacy-labelled message now has a live indefinite grant: %s", async (type) => {
+	const legacy = apiResponseMessageSchema.parse({ ...msg, type, body: { ...msg.body, viewableUntil: null } });
+	env.inbox.mockResolvedValue({ entries: [{ data: { conversationId: ref.conversationId } }], nextPage: null });
+	env.batch.mockResolvedValueOnce({ profile: { profileId: 7 }, messages: [legacy] })
+		.mockResolvedValue({ profile: { profileId: 7 }, messages: [] });
+	env.one.mockResolvedValue({ message: legacy });
+	expect(await syncAll(yes, vi.fn())).toMatchObject({ albums: 1, saved: 2, skipped: 0 });
+	expect(albumCards(openedAlbums())).toHaveLength(1);
+});
+it.each([
+	{ ownerProfileId: null }, { expiresAt: 0 }, { viewableUntil: 0 }, { viewableUntil: 1893456000000 },
+	{ expirationType: "ONCE" }, { expirationType: null }, { expirationType: "UNKNOWN" }, { isViewable: false },
+])("does not persist legacy album without unambiguous owner, access and duration: %j", async (change) => {
+	env.one.mockResolvedValue({ message: apiResponseMessageSchema.parse({ ...msg, type: "ExpiringAlbumV2", body: { ...msg.body, ...change } }) });
+	expect(await openVerified(ref, yes)).toBeUndefined();
+	expect(env.invoke).not.toHaveBeenCalled();
 });

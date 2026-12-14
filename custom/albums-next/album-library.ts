@@ -5,7 +5,8 @@ import { getConversations } from "#lib/api/messaging/conversations.ts";
 import { getConversationMessages, sendMessage } from "#lib/api/messaging/messages.ts";
 import { albumReplyTarget, loadAlbumSlides, type AlbumSlide } from "#lib/components/album/album-lightbox.ts";
 import { matureContentCovered } from "#lib/components/mature-content/mature-content.ts";
-import { draftFromAlbumContent, type ApiResponseMessage } from "#lib/model/messaging/messages.ts";
+import { draftFromAlbumContent } from "#lib/model/messaging/messages.ts";
+import { albumDuration, type AlbumShare } from "./album-cache.ts";
 import { albumKey, allowedMedia, hasAlbumDisk, reference, saveAlbum, verifyShare, type ShareRef } from "./album-sync.ts";
 import { rememberShares, type OpenedAlbum } from "./opened-albums.ts";
 
@@ -73,15 +74,13 @@ export async function replyToAlbum(ref: ShareRef, slide: AlbumSlide, text: strin
 type Exclusion = "singleView" | "timed" | "unknownDuration" | "locked" | "owner";
 type SyncIssue = "history" | "unrecognized" | Exclusion | "verify" | "media" | "write";
 
-// Explain the original eligibility decision, without changing it or storing
-// profile IDs, dates, album IDs, message content, or signed links.
-function explainExclusion(msg: Extract<ApiResponseMessage, { type: "Album" | "ExpiringAlbum" | "ExpiringAlbumV2" }>): Exclusion {
-	const b = msg.body;
-	if (b.expirationType === "ONCE") return "singleView";
-	if (b.expirationType === "UNKNOWN") return "unknownDuration";
-	if (b.expiresAt !== null || b.viewableUntil != null || (b.expirationType != null && b.expirationType !== "INDEFINITE")) return "timed";
-	if (msg.type !== "Album") return "unknownDuration";
-	if (!b.isViewable || msg.unsent) return "locked";
+// Report only the reason, not IDs, dates, chat text or media URLs.
+function explainExclusion(msg: AlbumShare): Exclusion {
+	const kind = albumDuration(msg);
+	if (kind === "once") return "singleView";
+	if (kind === "timed") return "timed";
+	if (kind === "unknown") return "unknownDuration";
+	if (!msg.body.isViewable || msg.unsent) return "locked";
 	return "owner";
 }
 export type Progress = { issues?: Partial<Record<SyncIssue, number>>; chats: number; seenShares: number; unknownShares: number; albums: number; saved: number; failed: number; skipped: number };
