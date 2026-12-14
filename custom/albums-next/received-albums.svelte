@@ -121,36 +121,46 @@
 		if (active()) notice = sent ? "Reply sent." : "Reply not sent. Open the chat to try again.";
 	}
 
-	async function openSaved(album: LocalAlbum) {
-		const [owner, albumId] = album.id.split("/").map(Number);
-		const card = cards.find((item) => item.owner === owner && item.albumId === albumId);
-		if (card) return open(card);
-		if (!active() || viewer || !album.items.length) return;
-		const job = new AbortController();
-		viewer = job;
-		pending = album.id;
-		notice = "";
-		try {
-			await openAlbumLightbox({
-				albumId,
-				cacheOwner: owner,
-				slides: album.items.map((item) => ({
-					url: item.src,
-					contentId: item.item,
-					contentType: item.video ? "video/mp4" : "image/jpeg",
-					processing: false,
-				})) as AlbumSlide[],
-				signal: job.signal,
-				onClosed: () => { if (viewer === job) viewer = null; },
-			});
-		} catch {
-			if (active()) notice = "Could not open the saved album.";
-			if (viewer === job) viewer = null;
-		} finally {
-			if (active()) pending = "";
-		}
-	}
+async function openSaved(album: LocalAlbum) {
+  const rawId = String(album.id ?? "");
+  const parts = rawId.split("/");
+  const parsedOwner = parts.length > 1 ? Number(parts[0]) : NaN;
+  const parsedAlbumId = parts.length > 1 ? Number(parts[1]) : Number(rawId);
 
+  const owner = Number.isFinite(parsedOwner) ? parsedOwner : undefined;
+  const albumId = Number.isFinite(parsedAlbumId) ? parsedAlbumId : rawId;
+
+  const card = cards.find((item) => String(item.albumId) === String(albumId));
+  if (card) return open(card);
+  if (!active() || viewer || !album.items?.length) return;
+
+  const job = new AbortController();
+  viewer = job;
+  pending = album.id;
+  notice = "";
+
+  try {
+    await openAlbumLightbox({
+      albumId: albumId as number,
+      cacheOwner: owner,
+      slides: (album.items ?? []).map((item) => ({
+        url: item.src,
+        contentId: item.item,
+        contentType: item.video ? "video/mp4" : "image/jpeg",
+        processing: false,
+      })) as AlbumSlide[],
+      signal: job.signal,
+      onClosed: () => {
+        if (viewer === job) viewer = null;
+      },
+    });
+  } catch {
+    if (active()) notice = "Could not open the saved album.";
+    if (viewer === job) viewer = null;
+  } finally {
+    if (active()) pending = "";
+  }
+}
 	async function open(card: Card) {
 		if (!active() || viewer) return;
 		const job = new AbortController();
