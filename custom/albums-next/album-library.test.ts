@@ -6,7 +6,7 @@ import { apiResponseMessageSchema } from "#lib/model/messaging/messages.ts";
 import { clearOpenedAlbums, openedAlbums, type OpenedAlbum } from "#lib/chat/opened-albums.ts";
 
 const env = vi.hoisted(() => ({
-	me: 42, covered: false, invoke: vi.fn(), album: vi.fn(), one: vi.fn(),
+	me: 42, covered: false, invoke: vi.fn(), album: vi.fn(), one: vi.fn(), fresh: vi.fn(),
 	inbox: vi.fn(), batch: vi.fn(), send: vi.fn(),
 }));
 vi.mock("@tauri-apps/api/core", () => ({
@@ -19,7 +19,7 @@ vi.mock("#lib/platform/os.ts", () => ({ currentPlatform: () => "ios" }));
 vi.mock("#lib/api/messaging/albums.ts", () => ({ getAlbumContent: env.album }));
 vi.mock("#lib/api/messaging/conversations.ts", () => ({ getConversations: env.inbox }));
 vi.mock("#lib/api/messaging/messages.ts", () => ({
-	getSingleMessage: env.one, getConversationMessages: env.batch, sendMessage: env.send,
+	getSingleMessage: env.one, refreshMessagesById: env.fresh, getConversationMessages: env.batch, sendMessage: env.send,
 }));
 
 const ref = { albumId: 8, owner: 7, messageId: "m", conversationId: "42:7" };
@@ -42,6 +42,7 @@ beforeEach(() => {
 	env.covered = false;
 	clearOpenedAlbums();
 	env.one.mockResolvedValue({ message: msg });
+	env.fresh.mockResolvedValue({ messages: [] });
 	env.album.mockResolvedValue(album);
 	env.invoke.mockResolvedValue(0);
 });
@@ -217,4 +218,39 @@ it.each([true, false])("checks fresh album access when chat history marks an ord
 		expect(env.album).not.toHaveBeenCalled();
 		expect(env.invoke).not.toHaveBeenCalled();
 	}
+});
+
+it("rechecks an unrecognized legacy reply using fresh chat data for the exact same album grant", async () => {
+	const unknown = { ...msg, type: "Unknown", body: undefined };
+	env.one.mockResolvedValue({ message: unknown });
+	env.fresh.mockResolvedValue({ messages: [msg] });
+	const result = await openVerified(ref, yes);
+	expect(result?.slides).toHaveLength(2);
+	expect(env.fresh).toHaveBeenCalledExactlyOnceWith({
+		conversationId: ref.conversationId, messageIds: [ref.messageId],
+	});
+});
+it.each([
+	{ ...msg, unsent: true },
+	{ ...msg, body: { ...msg.body, isViewable: false } },
+	{ ...msg, type: "Unknown", senderId: 9 },
+	{ ...msg, type: "Unknown", messageId: "wrong" },
+])("does not retry a denial or mismatched message", async (legacy) => {
+	env.one.mockResolvedValue({ message: legacy });
+	env.fresh.mockResolvedValue({ messages: [msg] });
+	expect(await openVerified(ref, yes)).toBeUndefined();
+	expect(env.fresh).not.toHaveBeenCalled();
+	expect(env.album).not.toHaveBeenCalled();
+});
+it.each([
+	[],
+	[{ ...msg, body: { ...msg.body, expirationType: "ONCE" } }],
+	[{ ...msg, body: { ...msg.body, isViewable: false } }],
+	[{ ...msg, messageId: "different" }],
+	[{ ...msg, unsent: true }],
+].map((result) => [result] as const))("never grants access from a missing, restricted or unrelated refresh (%j)", async (messages) => {
+	env.one.mockResolvedValue({ message: { ...msg, type: "Unknown" } });
+	env.fresh.mockResolvedValue({ messages });
+	expect(await openVerified(ref, yes)).toBeUndefined();
+	expect(env.album).not.toHaveBeenCalled();
 });

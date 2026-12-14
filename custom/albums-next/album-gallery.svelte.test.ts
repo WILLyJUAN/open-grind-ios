@@ -48,3 +48,17 @@ it("does not use stale local-only keys to display media", async () => {
 	expect(mocks.open).not.toHaveBeenCalled();
 	expect(mocks.one).not.toHaveBeenCalled();
 });
+
+it("lists unavailable album messages as links, never as local media or a grant to download", async () => {
+	if (msg.type !== "Album") throw new Error("Invalid test fixture");
+	rememberShares([{ ...msg, body: { ...msg.body, expirationType: "ONE_HOUR", isViewable: false } }], "Synthetic");
+	mocks.invoke.mockResolvedValue([]);
+	const { container } = render(Gallery, { props: { data: { ourProfileId: 42 } } });
+	const link = await screen.findByRole("link", { name: "Open chat with Synthetic" });
+	expect(link.getAttribute("href")).toBe("/chat/42%3A7");
+	expect(screen.getByRole("region", { name: "Albums not saved" })).toBeTruthy();
+	expect(container.querySelector("img")).toBeNull();
+	expect(mocks.one).not.toHaveBeenCalled();
+	expect(mocks.load).not.toHaveBeenCalled();
+	expect(mocks.invoke).toHaveBeenCalledExactlyOnceWith("saved_album_items");
+});

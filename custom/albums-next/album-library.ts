@@ -28,6 +28,18 @@ export function albumCards(entries: OpenedAlbum[]): Card[] {
 	return rows.sort((a, b) => b.at - a.at);
 }
 
+// A chat link never grants access to a preview or to a stored file.
+export function albumChatLinks(entries: OpenedAlbum[], cards: Card[]) {
+	const represented = new Set(cards.map(albumKey));
+	const byAlbum = new Map<string, OpenedAlbum>();
+	for (const entry of [...entries].sort((a, b) => b.timestamp - a.timestamp)) {
+		if (!entry.owner || !entry.albumId || entry.owner === signedInProfileIdSnapshot()) continue;
+		const key = entry.owner + "/" + entry.albumId;
+		if (!represented.has(key) && !byAlbum.has(key)) byAlbum.set(key, entry);
+	}
+	return Array.from(byAlbum, ([key, { sender, conversationId }]) => ({ key, sender, conversationId }));
+}
+
 export async function openVerified(ref: ShareRef, current: () => boolean) {
 	const epoch = accountEpoch();
 	const valid = () => current() && isAccountEpochCurrent(epoch) && !matureContentCovered();

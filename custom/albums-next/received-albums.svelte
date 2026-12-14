@@ -8,7 +8,7 @@
 	import { accountEpoch, isAccountEpochCurrent } from "#lib/api/account-caches.ts";
 	import { signedInProfileIdSnapshot } from "#lib/api/current-session.ts";
 	import { lastAlbumAttempt } from "#lib/chat/album-cache.ts";
-	import { albumCards, openVerified, replyToAlbum, syncAll, type Card, type Progress } from "#lib/chat/album-library.ts";
+	import { albumCards, albumChatLinks, openVerified, replyToAlbum, syncAll, type Card, type Progress } from "#lib/chat/album-library.ts";
 	import { albumKey, hasAlbumDisk, saveAlbum, verifyShare } from "#lib/chat/album-sync.ts";
 	import { listSaved } from "#lib/chat/offline-albums.ts";
 	import { openedAlbums } from "#lib/chat/opened-albums.ts";
@@ -22,6 +22,7 @@
 
 	let { data }: { data: PageData } = $props();
 	let cards = $state<Card[]>([]);
+	let chatLinks = $state<ReturnType<typeof albumChatLinks>>([]);
 	let counts = $state<Record<string, number>>({});
 	let covers = $state<Record<string, string | null>>({});
 	let unavailable = $state<Record<string, boolean>>({});
@@ -41,6 +42,7 @@
 	const epoch = accountEpoch();
 	const covered = $derived(matureContentCovered());
 	const shown = $derived(cards.filter((card) => card.sender.toLowerCase().includes(query.trim().toLowerCase())));
+	const shownLinks = $derived(chatLinks.filter((link) => link.sender.toLowerCase().includes(query.trim().toLowerCase())));
 	const active = () => !disposed && !document.hidden && !matureContentCovered()
 		&& isAccountEpochCurrent(epoch) && data.ourProfileId === signedInProfileIdSnapshot();
 
@@ -49,6 +51,7 @@
 		const id = ++sequence;
 		const history = openedAlbums();
 		cards = albumCards(history);
+		chatLinks = albumChatLinks(history, cards);
 		if (renew) {
 			covers = {};
 			unavailable = {};
@@ -103,6 +106,7 @@
 		covers = {};
 		unavailable = {};
 		cards = [];
+		chatLinks = [];
 	}
 	onMount(() => {
 		void refresh();
@@ -126,9 +130,13 @@
 		try {
 			progress = await syncAll(valid, (value) => {
 				if (!valid()) return;
-				const discovered = value.albums !== progress?.albums;
+				const discovered = value.seenShares !== progress?.seenShares || value.albums !== progress?.albums;
 				progress = value;
-				if (discovered) cards = albumCards(openedAlbums());
+				if (discovered) {
+					const history = openedAlbums();
+					cards = albumCards(history);
+					chatLinks = albumChatLinks(history, cards);
+				}
 			});
 			if (active() && sync === job) notice = job.signal.aborted ? "Sync stopped." : "Sync finished.";
 		} catch {
@@ -239,15 +247,15 @@
 			{/if}
 			{#if notice}<p role="status" class="text-sm">{notice}</p>{/if}
 			{#if result}<p role="status" class="text-sm text-muted-foreground">{result}</p>{/if}
-			{#if loading || (syncing && !shown.length)}
+			{#if loading || (syncing && !shown.length && !shownLinks.length)}
 				<p role="status" class="py-10 text-center text-sm text-muted-foreground">Checking albums…</p>
-			{:else if !shown.length}
+			{:else if !shown.length && !shownLinks.length}
 				<div class="mx-auto flex max-w-xs flex-col items-center gap-3 py-12 text-center">
 					<ImagesIcon size={36} />
 					<h2 class="font-semibold">{query ? "No matching albums" : "No accessible albums yet"}</h2>
 					<p class="text-sm text-muted-foreground">{query ? "Try another sender name." : "Open an ordinary album in a chat or sync your albums. Timed and view-once shares stay in the original chat."}</p>
 				</div>
-			{:else}
+			{:else if shown.length}
 				{#key revision}
 					<div class="grid grid-cols-2 gap-x-3 gap-y-5 sm:grid-cols-3">
 						{#each shown as card (albumKey(card))}
@@ -273,6 +281,22 @@
 						{/each}
 					</div>
 				{/key}
+			{/if}
+			{#if !loading && shownLinks.length}
+				<section aria-label="Albums not saved" class="space-y-2">
+					<h2 class="text-sm font-semibold">Albums not saved</h2>
+					<p class="text-xs text-muted-foreground">These are chat links, not saved photos or videos.</p>
+					{#each shownLinks as link (link.key)}
+						<a class="flex min-h-11 items-center gap-2 rounded-xl bg-secondary px-3 text-sm"
+							href={"/chat/" + encodeURIComponent(link.conversationId)}
+							data-sveltekit-preload-data="off"
+							aria-label={"Open chat with " + link.sender}>
+							<ChatCircleIcon size={18} />
+							<span class="truncate">{link.sender}</span>
+							<span class="ml-auto shrink-0 text-xs text-muted-foreground">Open chat</span>
+						</a>
+					{/each}
+				</section>
 			{/if}
 		{/if}
 	</div>

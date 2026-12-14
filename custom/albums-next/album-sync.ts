@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { accountEpoch, isAccountEpochCurrent, registerAccountCache } from "#lib/api/account-caches.ts";
 import { signedInProfileIdSnapshot } from "#lib/api/current-session.ts";
-import { getSingleMessage } from "#lib/api/messaging/messages.ts";
+import { getSingleMessage, refreshMessagesById } from "#lib/api/messaging/messages.ts";
 import type { ApiResponseMessage } from "#lib/model/messaging/messages.ts";
 import { currentPlatform } from "#lib/platform/os.ts";
 import { albumCandidateOwner, persistentOwner } from "./album-cache.ts";
@@ -27,8 +27,19 @@ export async function verifyShare(ref: ShareRef, current: () => boolean) {
 	const valid = () => current() && isAccountEpochCurrent(epoch) && me !== null && me === signedInProfileIdSnapshot();
 	const pathPart = (s: string) => s.length > 0 && s.length <= 200 && !/[\\/?#%\s]/.test(s) && s !== "." && s !== "..";
 	if (!valid() || !pathPart(ref.conversationId) || !pathPart(ref.messageId)) return;
-	const { message } = await getSingleMessage({ conversationId: ref.conversationId, messageId: ref.messageId });
-	if (!valid() || message.conversationId !== ref.conversationId || message.messageId !== ref.messageId) return;
+	const { conversationId, messageId } = ref;
+	let { message } = await getSingleMessage({ conversationId, messageId });
+	const matches = (candidate: ApiResponseMessage) =>
+		candidate.conversationId === conversationId && candidate.messageId === messageId && candidate.senderId === ref.owner;
+	if (!valid() || !matches(message)) return;
+	// If the legacy endpoint's decoder has no usable album payload, try the
+	// standard chat refresh. Never retry a clear denial, mismatched ID or a
+	// message withdrawn by its sender.
+	if (message.type === "Unknown" && !message.unsent) {
+		const { messages } = await refreshMessagesById({ conversationId, messageIds: [messageId] });
+		if (!valid() || messages.length !== 1 || !messages[0] || !matches(messages[0])) return;
+		message = messages[0];
+	}
 	if (message.unsent || (message.type === "Album" && message.body.albumId === ref.albumId && message.senderId === ref.owner))
 		rememberShares([message], "Profile");
 	if (message.type !== "Album" || message.body.albumId !== ref.albumId || persistentOwner(message) !== ref.owner) return;
