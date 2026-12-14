@@ -1,0 +1,99 @@
+import { invoke } from "@tauri-apps/api/core";
+import { accountEpoch, isAccountEpochCurrent, registerAccountCache } from "#lib/api/account-caches.ts";
+import { signedInProfileIdSnapshot } from "#lib/api/current-session.ts";
+import { getSingleMessage } from "#lib/api/messaging/messages.ts";
+import type { ApiResponseMessage } from "#lib/model/messaging/messages.ts";
+import { currentPlatform } from "#lib/platform/os.ts";
+import { persistentOwner } from "./album-cache.ts";
+import { rememberShares, type OpenedAlbum } from "./opened-albums.ts";
+
+export type ShareRef = Pick<OpenedAlbum, "conversationId" | "messageId" | "albumId"> & { owner: number };
+type MediaRef = { url: string; contentId: number };
+type Status = { eligible: number; saved: number; failed: number };
+export const hasAlbumDisk = () => !__DEMO__ && currentPlatform() === "ios";
+export const albumKey = (ref: ShareRef) => ref.owner + "/" + ref.albumId;
+export function reference(message: ApiResponseMessage | undefined): ShareRef | undefined {
+	const owner = persistentOwner(message);
+	if (owner === undefined || message?.type !== "Album") return;
+	const { conversationId, messageId } = message;
+	return { owner, conversationId, messageId, albumId: message.body.albumId };
+}
+
+// Never use history as proof of entitlement. Do not accept a different sender,
+// conversation, album, expired message or an unavailable account after an await.
+export async function verifyShare(ref: ShareRef, current: () => boolean) {
+	const epoch = accountEpoch();
+	const me = signedInProfileIdSnapshot();
+	const valid = () => current() && isAccountEpochCurrent(epoch) && me !== null && me === signedInProfileIdSnapshot();
+	const pathPart = (s: string) => s.length > 0 && s.length <= 200 && !/[\\/?#%\s]/.test(s) && s !== "." && s !== "..";
+	if (!valid() || !pathPart(ref.conversationId) || !pathPart(ref.messageId)) return;
+	const { message } = await getSingleMessage({ conversationId: ref.conversationId, messageId: ref.messageId });
+	if (!valid() || message.conversationId !== ref.conversationId || message.messageId !== ref.messageId) return;
+	if (message.unsent || (message.type === "Album" && message.body.albumId === ref.albumId && message.senderId === ref.owner))
+		rememberShares([message], "Profile");
+	if (message.type !== "Album" || message.body.albumId !== ref.albumId || persistentOwner(message) !== ref.owner) return;
+	return message;
+}
+
+export function allowedMedia<T extends MediaRef>(slides: T[], ref: ShareRef): T[] {
+	const me = signedInProfileIdSnapshot();
+	if (me === null || !hasAlbumDisk()) return [];
+	return slides.filter(({ url, contentId }) => {
+		if (![me, ref.owner, ref.albumId, contentId].every((n) => Number.isSafeInteger(n) && n > 0) || me === ref.owner) return false;
+		const [path, tag, rest] = url.split("?");
+		return !!path && /^ogmedia:\/\/localhost\/[iv][a-zA-Z0-9_-]+$/.test(path)
+			&& rest === undefined && tag === "album=" + [me, ref.owner, ref.albumId, contentId].join(".");
+	});
+}
+
+let queue: Promise<void> = Promise.resolve();
+const pending = new Map<string, Promise<Status>>();
+registerAccountCache({ reset: () => { pending.clear(); queue = Promise.resolve(); } });
+
+// Work on one file / native block at a time. No signed links enter storage,
+// errors, progress messages or logs. The native command confirms all blocks.
+export function saveAlbum(
+	ref: ShareRef,
+	slides: MediaRef[],
+	current: () => boolean,
+): Promise<Status> {
+	const epoch = accountEpoch();
+	const me = signedInProfileIdSnapshot();
+	const valid = () => current() && isAccountEpochCurrent(epoch) && me !== null && me === signedInProfileIdSnapshot();
+	const files = allowedMedia(slides, ref);
+	const count = { eligible: files.length, saved: 0, failed: 0 };
+	if (!valid() || !files.length) return Promise.resolve(count);
+	const id = [epoch, me, ref.owner, ref.albumId, ref.messageId, ...files.map((file) => file.contentId)].join(":");
+	const inFlight = pending.get(id);
+	if (inFlight) return inFlight;
+	const task = queue.then(async () => {
+		if (!valid()) return count;
+		try {
+			if (!(await verifyShare(ref, valid))) return { ...count, failed: count.eligible };
+		} catch {
+			return { ...count, failed: count.eligible };
+		}
+		for (const { url } of files) {
+			if (!valid()) break;
+			try {
+				let offset = 0;
+				for (;;) {
+					if (!valid()) return count;
+					const next = await invoke<number>("cache_album_block", { src: url, offset });
+					if (!valid()) return count;
+					if (next === 0) { count.saved++; break; }
+					if (!Number.isSafeInteger(next) || next !== offset + 2 * 1024 * 1024 || next >= 500_000_000)
+						throw new Error("Invalid album range");
+					offset = next;
+				}
+			} catch {
+				count.failed++;
+			}
+		}
+		return count;
+	});
+	pending.set(id, task);
+	const release = () => { if (pending.get(id) === task) pending.delete(id); };
+	queue = task.then(release, release);
+	return task;
+}

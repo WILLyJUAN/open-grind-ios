@@ -1,0 +1,139 @@
+// @vitest-environment jsdom
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { albumCards, openVerified, replyToAlbum, syncAll } from "#lib/chat/album-library.ts";
+import { allowedMedia, saveAlbum, verifyShare } from "#lib/chat/album-sync.ts";
+import { clearOpenedAlbums, openedAlbums, type OpenedAlbum } from "#lib/chat/opened-albums.ts";
+
+const env = vi.hoisted(() => ({
+	me: 42, covered: false, invoke: vi.fn(), album: vi.fn(), one: vi.fn(),
+	inbox: vi.fn(), batch: vi.fn(), send: vi.fn(),
+}));
+vi.mock("@tauri-apps/api/core", () => ({
+	invoke: env.invoke,
+	convertFileSrc: (path: string, scheme: string) => scheme + "://localhost/" + path,
+}));
+vi.mock("#lib/api/current-session.ts", () => ({ signedInProfileIdSnapshot: () => env.me }));
+vi.mock("#lib/components/mature-content/mature-content.ts", () => ({ matureContentCovered: () => env.covered }));
+vi.mock("#lib/platform/os.ts", () => ({ currentPlatform: () => "ios" }));
+vi.mock("#lib/api/messaging/albums.ts", () => ({ getAlbumContent: env.album }));
+vi.mock("#lib/api/messaging/conversations.ts", () => ({ getConversations: env.inbox }));
+vi.mock("#lib/api/messaging/messages.ts", () => ({
+	getSingleMessage: env.one, getConversationMessages: env.batch, sendMessage: env.send,
+}));
+
+const ref = { albumId: 8, owner: 7, messageId: "m", conversationId: "42:7" };
+const history: OpenedAlbum = { ...ref, kind: "normal", sender: "Synthetic", cacheOwner: 7, timestamp: 91 };
+const msg = {
+	type: "Album", senderId: 7, messageId: "m", conversationId: "42:7", timestamp: 91, unsent: false,
+	body: { ownerProfileId: 7, albumId: 8, isViewable: true, expiresAt: null, expirationType: "INDEFINITE" },
+};
+const photo = { url: "https://example.invalid/synthetic?Signature=not-persisted", contentId: 5,
+	contentType: "image/jpeg", processing: false, remainingViews: -1, thumbUrl: "https://example.invalid/t" };
+const video = { ...photo, contentId: 6, contentType: "VIDEO", url: "https://example.invalid/movie" };
+const album = { albumId: 8, profileId: 7, albumViewable: true, content: [
+	photo, video, { ...photo, contentId: 7, remainingViews: 1 }, { ...photo, contentId: 8, processing: true },
+] };
+const yes = () => true;
+
+beforeEach(() => {
+	vi.resetAllMocks();
+	env.me = 42;
+	env.covered = false;
+	clearOpenedAlbums();
+	env.one.mockResolvedValue({ message: msg });
+	env.album.mockResolvedValue(album);
+	env.invoke.mockResolvedValue(0);
+});
+
+describe("verified gallery", () => {
+	it("never revives an old unlimited share over a later restricted share", () => {
+		expect(albumCards([history, { ...history, kind: "once", timestamp: 99, cacheOwner: undefined }])).toEqual([]);
+		expect(albumCards([history, { ...history, timestamp: 101 }])).toHaveLength(1);
+		expect(albumCards([{ ...history, owner: 55 }])).toEqual([]);
+	});
+	it.each([
+		{ unsent: true }, { senderId: 9 }, { type: "ExpiringAlbumV2" }, { messageId: "wrong" },
+		{ conversationId: "elsewhere" }, { body: { ...msg.body, expirationType: "ONCE" } },
+		{ body: { ...msg.body, isViewable: false } }, { body: { ...msg.body, albumId: 11 } },
+	])("rejects stale or restricted source %j", async (change) => {
+		env.one.mockResolvedValue({ message: { ...msg, ...change } });
+		expect(await openVerified(ref, yes)).toBeUndefined();
+		expect(env.album).not.toHaveBeenCalled();
+		expect(env.invoke).not.toHaveBeenCalled();
+	});
+	it("fails closed on unsafe identifiers or visibility settings", async () => {
+		await verifyShare({ ...ref, messageId: "../other" }, yes);
+		env.covered = true;
+		await openVerified(ref, yes);
+		expect(env.one).not.toHaveBeenCalled();
+	});
+	it("rejects a denied album, a mismatched identity, and a changed account mid-query", async () => {
+		for (const change of [{ albumViewable: false }, { albumId: 10 }, { profileId: 9 }]) {
+			env.album.mockResolvedValueOnce({ ...album, ...change });
+			expect(await openVerified(ref, yes)).toBeUndefined();
+		}
+		env.one.mockImplementationOnce(async () => { env.me = 11; return { message: msg }; });
+		expect(await openVerified(ref, yes)).toBeUndefined();
+		expect(env.invoke).not.toHaveBeenCalled();
+	});
+	it("saves a photo and every video block, skipping processing and view-limited files", async () => {
+		const value = await openVerified(ref, yes);
+		expect(value?.slides.map((s) => s.contentId)).toEqual([5, 6]);
+		expect(value?.slides[1]?.url).toMatch(/^ogmedia:\/\/localhost\/v/);
+		env.invoke.mockResolvedValueOnce(0).mockResolvedValueOnce(2097152).mockResolvedValueOnce(0);
+		const files = value!.slides;
+		await expect(saveAlbum(ref, files, yes)).resolves.toEqual({ eligible: 2, saved: 2, failed: 0 });
+		expect(env.invoke.mock.calls.map(([name, args]) => [name, args.offset])).toEqual([
+			["cache_album_block", 0], ["cache_album_block", 0], ["cache_album_block", 2097152],
+		]);
+		expect(allowedMedia(files, { ...ref, owner: 99 })).toEqual([]);
+		expect(allowedMedia([{ ...files[0]!, url: files[0]!.url + "&retry=1" }], ref)).toEqual([]);
+		expect(JSON.stringify(localStorage)).not.toContain("not-persisted");
+		expect(JSON.stringify(localStorage)).not.toContain("ogmedia");
+	});
+	it("stops on cancellation and does not claim incomplete media as saved", async () => {
+		const files = (await openVerified(ref, yes))!.slides;
+		let active = true;
+		env.invoke.mockImplementationOnce(async () => { active = false; return 2097152; });
+		expect((await saveAlbum(ref, files, () => active)).saved).toBe(0);
+		expect(env.invoke).toHaveBeenCalledTimes(1);
+		env.invoke.mockRejectedValueOnce("storage").mockResolvedValueOnce(2);
+		expect(await saveAlbum(ref, files, yes)).toEqual({ eligible: 2, saved: 0, failed: 2 });
+	});
+	it("scans older pages once, avoids duplicate chats and does not persist chat text", async () => {
+		const entry = { data: { conversationId: ref.conversationId, name: "Synthetic" } };
+		env.inbox.mockResolvedValueOnce({ entries: [entry], nextPage: 2 }).mockResolvedValue({ entries: [entry], nextPage: 1 });
+		const profile = { profileId: 7, name: "Synthetic" };
+		env.batch.mockResolvedValueOnce({ profile, messages: [{ ...msg, type: "Text", body: { text: "private-synthetic" }, messageId: "next" }] })
+			.mockResolvedValue({ profile, messages: [msg] });
+		expect(await syncAll(yes, vi.fn())).toEqual({ chats: 1, albums: 1, saved: 2, failed: 0, skipped: 0 });
+		expect(env.batch).toHaveBeenCalledTimes(3);
+		expect(env.inbox).toHaveBeenCalledTimes(2);
+		expect(openedAlbums()).toHaveLength(1);
+		expect(JSON.stringify(localStorage)).not.toContain("private-synthetic");
+	});
+	it("only sends a requested reply to the fresh owner's selected slide", async () => {
+		const slide = (await openVerified(ref, yes))!.slides[1]!;
+		expect(env.send).not.toHaveBeenCalled();
+		expect(await replyToAlbum(ref, slide, "Hello", yes)).toBe(true);
+		expect(env.send).toHaveBeenCalledExactlyOnceWith({
+			toUserId: 7, message: { type: "AlbumContentReply", body: { albumId: 8, albumContentId: 6, albumContentReply: "Hello" } },
+		});
+		env.one.mockResolvedValue({ message: { ...msg, unsent: true } });
+		expect(await replyToAlbum(ref, slide, "Hello", yes)).toBe(false);
+		expect(env.send).toHaveBeenCalledTimes(1);
+	});
+});
+
+it("does not let a restricted or rejected share suppress a different valid grant", async () => {
+	env.inbox.mockResolvedValue({ entries: [{ data: { conversationId: ref.conversationId, name: "Synthetic" } }], nextPage: null });
+	const profile = { profileId: 7, name: "Synthetic" };
+	const once = { ...msg, type: "ExpiringAlbumV2", messageId: "once", body: { ...msg.body, expirationType: "ONCE" } };
+	const stale = { ...msg, messageId: "stale" };
+	env.batch.mockResolvedValueOnce({ profile, messages: [once, stale, msg] }).mockResolvedValue({ profile, messages: [] });
+	env.one.mockResolvedValueOnce({ message: { ...stale, unsent: true } }).mockResolvedValue({ message: msg });
+	const result = await syncAll(yes, vi.fn());
+	expect(result.saved).toBe(2);
+	expect(result.skipped).toBe(2);
+	expect(env.album).toHaveBeenCalledOnce();
+});

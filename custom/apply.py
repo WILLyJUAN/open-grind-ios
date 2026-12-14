@@ -574,3 +574,11 @@ patch_album("src-tauri/src/api/auth.rs",
 subprocess.run(['git', '-C', str(ROOT), 'add', '--',
                 *[str(p.relative_to(ROOT)) for p in changed]], check=True)
 print('Applied offline album gallery.')
+
+subprocess.run([sys.executable, str(HERE / "chat" / "apply.py"), str(ROOT), "--stage"], check=True)
+
+subprocess.run([sys.executable, str(HERE / "views-next" / "apply.py"), str(ROOT), "--stage"], check=True)
+
+subprocess.run([sys.executable, str(HERE / "nav" / "apply.py"), str(ROOT)], check=True)
+
+subprocess.run([sys.executable, str(HERE / "albums-next" / "apply.py"), str(ROOT), "--stage"], check=True)

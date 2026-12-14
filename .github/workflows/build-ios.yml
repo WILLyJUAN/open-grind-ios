@@ -84,7 +84,7 @@ jobs:
             test -f src-tauri/.patched/http2/Cargo.toml
             cargo metadata --locked --format-version 1 --manifest-path src-tauri/Cargo.toml > /dev/null
             bun run check
-            bun x vitest run src/lib/chat/album-cache.test.ts src/lib/components/album
+            bun x vitest run src/lib/chat/album-cache.test.ts src/lib/components/album chat-attachments.test.ts ChatQuickActions.svelte.test.ts preferences.svelte.test.ts conversation-state-paging.svelte.test.ts visitor-history.test.ts tab-reselect.test.ts
             bun run build
           '
           git diff --exit-code
