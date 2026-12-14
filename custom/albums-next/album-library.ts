@@ -12,21 +12,22 @@ import { rememberShares, type OpenedAlbum } from "./opened-albums.ts";
 
 export type Card = ShareRef & { sender: string; at: number };
 
-// The latest share, not the most recently tapped one, decides eligibility.
-// Older or orphaned cache entries have no standing to reveal content.
+// Newest cacheable share of any duration wins. A later locked message does
+// not hide an album that can still be stored or is already on disk.
 export function albumCards(entries: OpenedAlbum[]): Card[] {
-	const seen = new Set<string>();
-	const rows: Card[] = [];
-	for (const e of [...entries].sort((a, b) => b.timestamp - a.timestamp)) {
-		if (!e.owner || !e.albumId) continue;
-		const ref = { ...e, owner: e.owner };
-		const key = albumKey(ref);
-		if (seen.has(key)) continue;
-		seen.add(key);
-		if (e.kind !== "normal" || e.owner !== e.cacheOwner || e.owner === signedInProfileIdSnapshot()) continue;
-		rows.push({ ...ref, at: e.openedAt ?? e.timestamp });
+	const best = new Map<string, OpenedAlbum>();
+	for (const e of entries) {
+		if (!e.owner || !e.albumId || !e.cacheOwner || e.owner !== e.cacheOwner) continue;
+		if (e.owner === signedInProfileIdSnapshot()) continue;
+		const key = albumKey({ ...e, owner: e.owner });
+		const prev = best.get(key);
+		const rank = e.openedAt ?? e.timestamp;
+		const prevRank = prev ? (prev.openedAt ?? prev.timestamp) : -1;
+		if (!prev || rank > prevRank || (rank === prevRank && e.timestamp > prev.timestamp)) best.set(key, e);
 	}
-	return rows.sort((a, b) => b.at - a.at);
+	return [...best.values()]
+		.map((e) => ({ conversationId: e.conversationId, messageId: e.messageId, albumId: e.albumId, owner: e.owner!, sender: e.sender, at: e.openedAt ?? e.timestamp }))
+		.sort((a, b) => b.at - a.at);
 }
 
 // A chat link never grants access to a preview or to a stored file.
@@ -49,7 +50,7 @@ export async function openVerified(ref: ShareRef, current: () => boolean) {
 	const slides = await loadAlbumSlides(ref.albumId, ref.owner);
 	if (!valid()) return;
 	const content = hasAlbumDisk() ? allowedMedia(slides, ref) : slides.filter((item) =>
-		item.url && !item.processing && (item.remainingViews === undefined || item.remainingViews === -1));
+		item.url && !item.processing);
 	if (!content.length) return;
 	return { message, slides: content };
 }

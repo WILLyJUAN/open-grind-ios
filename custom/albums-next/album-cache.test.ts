@@ -38,23 +38,30 @@ const item = {
 } as AlbumContentResponse["content"][number];
 
 describe("received album cache", () => {
-	it("only opts in indefinite incoming albums", () => {
+	it("opts in every incoming album type except locked, own, or mismatched", () => {
 		expect(persistentOwner(message as ApiResponseMessage)).toBe(5);
 		for (const variant of [
 			{ type: "ExpiringAlbum", body: { ...body, expirationType: null } },
 			{ type: "ExpiringAlbumV2", body: { ...body, expirationType: "ONCE" } },
-			{ unsent: true },
-			{ senderId: 42 },
-			{ senderId: 7 },
 			...[
 				{ expiresAt: 9999999999999 },
 				{ viewableUntil: 9999999999999 },
-				{ isViewable: false },
 				{ expirationType: "UNKNOWN" },
 				{ expirationType: "ONCE" },
 				{ expirationType: "ONE_DAY" },
-				{ ownerProfileId: 42 },
+				{ ownerProfileId: null },
 			].map((fields) => ({ body: { ...body, ...fields } })),
+		])
+			expect(
+				persistentOwner({ ...message, ...variant } as ApiResponseMessage),
+			).toBe(5);
+		for (const variant of [
+			{ unsent: true },
+			{ senderId: 42 },
+			{ senderId: 7 },
+			...[{ isViewable: false }, { ownerProfileId: 42 }].map((fields) => ({
+				body: { ...body, ...fields },
+			})),
 		])
 			expect(
 				persistentOwner({ ...message, ...variant } as ApiResponseMessage),
@@ -83,11 +90,13 @@ describe("received album cache", () => {
 		for (const change of [
 			{ processing: true },
 			{ url: "" },
-			{ remainingViews: 1 },
-			{ remainingViews: 0 },
-			{ remainingViews: -2 },
 		]) {
 			expect(albumMediaUrl(src, album, { ...item, ...change }, 5)).toBe(src);
+		}
+		for (const remainingViews of [1, 0, -1, -2]) {
+			expect(
+				albumMediaUrl(src, album, { ...item, remainingViews }, 5),
+			).toBe(src + "?album=42.5.8.15");
 		}
 		expect(albumMediaUrl(item.url, album, item, 5)).toBe(item.url);
 	});
@@ -209,22 +218,9 @@ describe("device gallery", () => {
 		native.invoke.mockClear();
 	});
 
-	it.each([
-		[null, true],
-		[undefined, true],
-		["INDEFINITE", true],
-		[0, true],
-		[1, false],
-		[2, false],
-		[3, false],
-		[4, false],
-		[5, false],
-		["ONCE", false],
-		["ONE_DAY", false],
-		["UNRECOGNIZED_LIMIT", false],
-	] as const)(
+	it.each([null, undefined, "INDEFINITE", 0, 1, 2, 3, 4, 5, "ONCE", "ONE_DAY", "UNRECOGNIZED_LIMIT"] as const)(
 		"handles expirationType %s from the message API",
-		(expirationType, eligible) => {
+		(expirationType) => {
 			clearOpenedAlbums();
 			const share = apiResponseMessageSchema.parse({
 				...message,
@@ -244,12 +240,12 @@ describe("device gallery", () => {
 			rememberShares([share], "User");
 			expect(openedAlbums()).toHaveLength(1);
 			if (expirationType === 1) expect(openedAlbums()[0]?.kind).toBe("once");
-			expect(openedAlbums()[0]?.cacheOwner).toBe(eligible ? 5 : undefined);
+			expect(openedAlbums()[0]?.cacheOwner).toBe(5);
 			const restored = apiResponseMessageSchema.parse(
 				JSON.parse(JSON.stringify(share)),
 			);
 			expect(albumMediaUrl(src, album, item, persistentOwner(restored))).toBe(
-				eligible ? src + "?album=42.5.8.15" : src,
+				src + "?album=42.5.8.15",
 			);
 		},
 	);
@@ -279,7 +275,7 @@ describe("device gallery", () => {
 		]);
 	});
 
-	it("keeps one-time shares in chat history only and stores no signed URLs", () => {
+	it("keeps one-time shares on disk and stores no signed URLs", () => {
 		clearOpenedAlbums();
 		const once = {
 			...message,
@@ -297,7 +293,7 @@ describe("device gallery", () => {
 		rememberShares([once, once], "User");
 		expect(openedAlbums()).toHaveLength(1);
 		expect(openedAlbums()[0]?.kind).toBe("once");
-		expect(openedAlbums()[0]?.cacheOwner).toBeUndefined();
+		expect(openedAlbums()[0]?.cacheOwner).toBe(5);
 		expect(JSON.stringify(localStorage)).not.toContain("Signature=private");
 		rememberShares([{ ...once, unsent: true } as ApiResponseMessage], "User");
 		expect(openedAlbums()).toEqual([]);

@@ -40,11 +40,15 @@ it("shows one gallery, links the owner and opens the normal viewer with replies"
 	await vi.waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith("cache_album_block", expect.objectContaining({ offset: 0 })));
 });
 
-it("does not use stale local-only keys to display media", async () => {
+it("shows files already stored on the device without asking the network", async () => {
 	mocks.invoke.mockResolvedValue([{ profile: 42, owner: 7, album: 8, item: 1, saved: 100, video: false, key: "a".repeat(64) }]);
 	const { container } = render(Gallery, { props: { data: { ourProfileId: 42 } } });
-	await screen.findByText("No accessible albums yet");
-	expect(container.querySelector("img")).toBeNull();
+	const img = await vi.waitFor(() => {
+		const node = container.querySelector("img");
+		expect(node).toBeTruthy();
+		return node!;
+	});
+	expect(img.getAttribute("src")).toContain("saved-" + "a".repeat(64));
 	expect(mocks.open).not.toHaveBeenCalled();
 	expect(mocks.one).not.toHaveBeenCalled();
 });

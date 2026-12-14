@@ -45,7 +45,7 @@ export function durationNotice(message: AlbumShare): string {
 		case "TEN_MINUTES": return "This album has a 10-minute sharing limit.";
 		case "ONE_HOUR": return "This album has a 1-hour sharing limit.";
 		case "ONE_DAY": return "This album has a 24-hour sharing limit.";
-		case "ONCE": return "View-once albums cannot be saved.";
+		case "ONCE": return "View-once album. It is still saved on this iPhone while it can be opened.";
 		case "INDEFINITE": return "The sharing period and expiry date disagree. Reopen the chat to refresh.";
 		case "UNKNOWN": return "The server did not confirm whether this share has a time limit.";
 	}
@@ -55,11 +55,20 @@ export function durationNotice(message: AlbumShare): string {
 }
 
 export function albumCandidateOwner(message?: ApiResponseMessage): number | undefined {
-	if (!isAlbumShare(message) || message.unsent || albumDuration(message) !== "normal") return;
+	if (!isAlbumShare(message) || message.unsent) return;
 	const me = signedInProfileIdSnapshot();
-	const owner = message.body.ownerProfileId;
-	// Null can mean locked or expired. Never infer a save grant from senderId.
-	if (me === null || typeof owner !== "number" || owner <= 0 || owner === me || owner !== message.senderId) return;
+	const raw = message.body.ownerProfileId;
+	// A missing owner still belongs to the sender. Every duration is cacheable.
+	const owner = typeof raw === "number" && raw > 0 ? raw : message.senderId;
+	if (
+		me === null ||
+		typeof owner !== "number" ||
+		!Number.isSafeInteger(owner) ||
+		owner <= 0 ||
+		owner === me ||
+		(typeof raw === "number" && raw > 0 && raw !== message.senderId)
+	)
+		return;
 	return owner;
 }
 
@@ -88,8 +97,6 @@ export function albumMediaUrl(
 		album.profileId !== owner ||
 		!album.albumViewable ||
 		item.processing ||
-		// Received content can use -1 where our own content omits the counter.
-		(item.remainingViews !== undefined && item.remainingViews !== -1) ||
 		// The API label can be a bare file extension or a generic MIME type.
 		// The native reader validates the delivered photo/video response.
 		!item.url.startsWith("https://")
@@ -112,9 +119,8 @@ registerAccountCache({
 
 export function beginAlbumOpen(message: ApiResponseMessage) {
 	if (!isAlbumShare(message)) return;
-	const duration = albumDuration(message);
-	const status = duration !== "normal" ? durationNotice(message)
-		: persistentOwner(message) !== undefined ? "Tap Save in the album viewer to download photos and videos."
+	const status = persistentOwner(message) !== undefined
+		? "Saving photos and videos onto this iPhone."
 		: !message.body.isViewable ? "This album is locked."
 		: "Could not verify this album’s sender or account.";
 	last = { album: message.body.albumId, status, saved: false };

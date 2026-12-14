@@ -75,8 +75,7 @@ patch("src/lib/components/album/AlbumPreview.svelte",
 				preview =
 					slides.length'''))
 patch("src-tauri/src/media/stream/album.rs",
-      ('// None hands unsupported CDN replies', read(HERE / "prefetch.rs").rstrip() + '\n\n// None hands unsupported CDN replies'),
-      ('pub(crate) async fn local<R: Runtime>(', '#[cfg(test)]\npub(crate) async fn local<R: Runtime>('))
+      ('// None hands unsupported CDN replies', read(HERE / "prefetch.rs").rstrip() + '\n\n// None hands unsupported CDN replies'))
 patch("src-tauri/src/media/mod.rs",
       ('#[tauri::command]\npub async fn media_failure(', '''#[cfg(target_os = "ios")]
 #[tauri::command]
@@ -93,9 +92,9 @@ pub async fn cache_album_block(app: AppHandle, src: String, offset: u64) -> Resu
 pub async fn media_failure('''),
       ('''let local = if let Some(key) = request.uri().path().strip_prefix("/saved-") {
 			Some(album::local(app, key, range.as_deref(), is_head).await)''',
-       '''let local = if request.uri().path().starts_with("/saved-") {
-			// A stale catalog key must never grant access after a share is revoked.
-			Some(refused(StatusCode::NOT_FOUND))'''))
+       '''let local = if let Some(key) = request.uri().path().strip_prefix("/saved-") {
+			// Saved photos and videos stay readable with no network.
+			Some(album::local(app, key, range.as_deref(), is_head).await)'''))
 patch("src-tauri/src/lib.rs",
       ('            media::confirm_album_photo,', '''            media::confirm_album_photo,
             #[cfg(target_os = "ios")]

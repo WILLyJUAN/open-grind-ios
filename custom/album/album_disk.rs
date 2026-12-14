@@ -14,7 +14,7 @@ use super::sealed::SealingKey;
 pub(crate) const KEY_NAME: &str = "received-albums-v1";
 const LIMIT: u64 = 500_000_000;
 const INDEX: &str = "index";
-const MAX_INDEX: u64 = 2_000_000;
+const MAX_INDEX: u64 = 8_000_000;
 
 #[derive(Serialize, Deserialize)]
 struct Entry {
@@ -230,7 +230,7 @@ impl Disk {
 			files.iter().map(|(_, name, _)| name.clone()).collect();
 		files.sort_unstable();
 		for (_, name, len) in files {
-			if used <= self.limit && self.index.len() < 5000 {
+			if used <= self.limit {
 				break;
 			}
 			if name == keep {
@@ -238,9 +238,7 @@ impl Disk {
 			}
 			fs::remove_file(self.root.join(&name))?;
 			live.remove(&name);
-			if self.index.len() >= 5000 {
-				self.index.retain(|_, e| e.blob != name);
-			}
+			self.index.retain(|_, e| e.blob != name);
 			used -= len;
 		}
 		self.index.retain(|_, e| live.contains(&e.blob));
