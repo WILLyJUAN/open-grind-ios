@@ -103,16 +103,6 @@ ui_text = replace(ui_text, "\timport SlidersHorizontalIcon", "\timport StarIcon 
 ui_text = replace(ui_text, "active={sheetOnlyFiltersSent}", "active={sheetOnlyFiltersSent || gridState.customFiltering}")
 ui_text = replace(ui_text, "<QuickFilterButton\n\tactive={ageEnabled}", "<QuickFilterToggle\n\tclass=\"rounded-full\"\n\taria-label={t(\"common.filters.favorites\")}\n\tbind:pressed={() => filters.isFavorite, (isFavorite) => gridState.filters.set({ isFavorite })}\n\t{@attach chips.chip(\"favorite\")}\n>\n\t<StarIcon weight=\"fill\" />\n</QuickFilterToggle>\n<QuickFilterButton\n\tactive={ageEnabled}")
 ui_text = replace(ui_text, "<div class=\"flex h-9 w-fit items-center\">", "<div class=\"flex h-9 w-fit items-center gap-2 [&>[data-slot=toggle]]:rounded-full\">")
-ui_files[ui_path] = ui_text
-ui_path = ROOT/"src/lib/components/profile/ProfileMiniCard.svelte"
-ui_text = ui_path.read_text()
-ui_text = replace(ui_text, "\t\tanonymous = false,", "\t\tanonymous = false,\n\t\tflat = false,")
-ui_text = replace(ui_text, "\t\tanonymous?: boolean;", "\t\tanonymous?: boolean;\n\t\tflat?: boolean;")
-ui_text = replace(ui_text, "<div class=\"z-1 flex w-full items-center gap-0.5 p-0.5\">", "<div class={[\"z-1 flex w-full items-center gap-0.5\", flat ? \"bg-gradient-to-t from-black/75 to-transparent px-2 pt-6 pb-2\" : \"p-0.5\"]}>")
-ui_text = replace(ui_text, "class=\"relative max-w-full min-w-0 shrink gap-0 overflow-visible media-pill\"", "class={[\"relative max-w-full min-w-0 shrink gap-0 overflow-visible\", flat ? \"h-auto border-0 bg-transparent p-0 text-sm font-normal text-white\" : \"media-pill\"]}")
-ui_text = replace(ui_text, "\t\t\t\t<Frost\n\t\t\t\t\tsrc={photo}\n\t\t\t\t\tblur=\"pill\"\n\t\t\t\t\tclass=\"-inset-px\"\n\t\t\t\t\tphotoClass=\"-inset-s-0.5 -bottom-0.5\"\n\t\t\t\t/>", "\t\t\t\t{#if !flat}\n\t\t\t\t<Frost\n\t\t\t\t\tsrc={photo}\n\t\t\t\t\tblur=\"pill\"\n\t\t\t\t\tclass=\"-inset-px\"\n\t\t\t\t\tphotoClass=\"-inset-s-0.5 -bottom-0.5\"\n\t\t\t\t/>\n\t\t\t\t{/if}")
-ui_text = replace(ui_text, "\"block shrink truncate font-semibold\",", "flat ? \"block shrink truncate font-normal text-white\" : \"block shrink truncate font-semibold\",")
-ui_files[ui_path] = ui_text
 ui_path = ROOT/"src/routes/(protected)/(navbar)/(root)/GridProfileMiniCard.svelte"
 ui_text = ui_path.read_text()
 ui_text = replace(ui_text, "class=\"overflow-hidden\" {...rest}", "class=\"overflow-hidden rounded-[4px]\" {...rest}")
