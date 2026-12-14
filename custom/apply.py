@@ -588,3 +588,10 @@ subprocess.run([sys.executable, str(HERE / "albums-next" / "apply.py"), str(ROOT
 
 subprocess.run([sys.executable, str(HERE / "chat" / "apply_history_anchor.py"), str(ROOT), "--stage"], check=True)
 subprocess.run([sys.executable, str(HERE / "albums-next" / "apply_message_discovery.py"), str(ROOT), "--stage"], check=True)
+
+# Explicit Save replaces auto-download in the iOS album viewers.
+for name in ("apply.py", "revise.py", "tests.py"):
+    subprocess.run([sys.executable, str(HERE / "albums-manual" / name), str(ROOT)], check=True)
+
+manual_album_files = ['src/lib/chat/album-sync.ts', 'src/lib/chat/album-cache.test.ts', 'src/lib/components/album/AlbumPreview.svelte', 'src/lib/components/album/album-lightbox.ts', 'src/lib/components/album/album-library.test.ts', 'src/lib/components/album/album-gallery.svelte.test.ts', 'src/routes/(protected)/received-albums/+page.svelte', 'src/routes/(protected)/chat/[conversationId]/messages/message/AlbumMessage.svelte']
+subprocess.run(['git', '-C', str(ROOT), 'add', '--', *manual_album_files], check=True)
