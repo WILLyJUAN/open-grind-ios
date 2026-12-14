@@ -5,7 +5,7 @@ s = p.read_text(encoding="utf-8")
 if "manual save rechecks an album" not in s:
     old = "import { allowedMedia, saveAlbum, verifyShare }"
     assert s.count(old) == 1
-    s = s.replace(old, 'import { saveFromViewer } from "./album-lightbox.ts";\nimport { allowedMedia, manualReference, saveAlbum, verifyShare }')
+    s = s.replace(old, 'import { saveFromViewer } from "./album-lightbox.ts";\nimport { AlbumSaveDebug, createSavePanel } from "#lib/chat/album-save-debug.ts";\nimport { allowedMedia, manualReference, saveAlbum, verifyShare }')
     s += '''
 it("manual save rechecks an album rejected by stale chat metadata", async () => {
 	const old = apiResponseMessageSchema.parse({ ...msg, body: { ...msg.body, expirationType: "ONE_HOUR" } });
@@ -35,7 +35,9 @@ it.each([
 	{ expirationType: null, expiresAt: 0 },
 	{ expirationType: null, viewableUntil: 0 },
 	{ expirationType: "INDEFINITE", expiresAt: 0, viewableUntil: 0 },
-])("resolves a zero expiry only with a confirmed indefinite share: %j", async (change) => {
+	{ expirationType: null, expiresAt: 1893456000000, viewableUntil: 0 },
+	{ expirationType: undefined, viewableUntil: 1893456000000 },
+])("resolves an ambiguous date with a confirmed indefinite share: %j", async (change) => {
 	env.one.mockResolvedValue({ message: { ...msg, body: { ...msg.body, ...change } } });
 	env.fresh.mockResolvedValue({ messages: [msg] });
 	expect(await saveFromViewer(ref, yes)).toMatch(/^Saved 2 of 3/);
@@ -68,11 +70,36 @@ it("reports an unresolved zero date separately from a real timer", async () => {
 	expect(env.invoke).not.toHaveBeenCalled();
 });
 
-it("shows the expiry time when the server supplies a date without a duration", async () => {
-	const when = Date.now() + 3600000;
-	env.one.mockResolvedValue({ message: { ...msg, body: { ...msg.body, expirationType: null, expiresAt: when, viewableUntil: 0 } } });
-	expect(await saveFromViewer(ref, yes)).toContain(new Date(when).toLocaleString());
-	expect(env.fresh).not.toHaveBeenCalled();
+it.each([
+	{ expiresAt: 1893456000000 },
+	{ viewableUntil: 1893456000000 },
+	{ expiresAt: 1893456000000, viewableUntil: 0 },
+])("does not infer a timer or an indefinite grant from a date alone: %j", async (dates) => {
+	const dated = { ...msg, body: { ...msg.body, expirationType: null, ...dates } };
+	env.one.mockResolvedValue({ message: dated });
+	env.fresh.mockResolvedValue({ messages: [dated] });
+	expect(await saveFromViewer(ref, yes)).toContain("date but no sharing period");
+	expect(env.fresh).toHaveBeenCalledOnce();
+	expect(openedAlbums()[0]?.kind).toBe("unknown");
+	expect(env.album).not.toHaveBeenCalled();
+	expect(env.invoke).not.toHaveBeenCalled();
+});
+
+it.each([
+	{ body: { ...msg.body, expirationType: null } },
+	{ body: { ...msg.body, expirationType: "ONE_HOUR" } },
+	{ body: { ...msg.body, expirationType: "ONCE" } },
+	{ body: { ...msg.body, viewableUntil: 1893456000000 } },
+	{ body: { ...msg.body, isViewable: false } },
+	{ body: { ...msg.body, albumId: 88 } },
+	{ messageId: "other" },
+	{ unsent: true },
+])("requires an explicit matching grant after a date-only response: %j", async (change) => {
+	env.one.mockResolvedValue({ message: { ...msg, body: { ...msg.body, expirationType: null, expiresAt: 1893456000000 } } });
+	env.fresh.mockResolvedValue({ messages: [{ ...msg, ...change }] });
+	expect(await saveFromViewer(ref, yes)).not.toMatch(/^Saved/);
+	expect(env.fresh).toHaveBeenCalledOnce();
+	expect(env.album).not.toHaveBeenCalled();
 	expect(env.invoke).not.toHaveBeenCalled();
 });
 
@@ -80,6 +107,59 @@ it("manual save stops if access is revoked while an album is loading", async () 
 	env.one.mockResolvedValueOnce({ message: msg }).mockResolvedValueOnce({ message: { ...msg, unsent: true } });
 	expect(await saveFromViewer(ref, yes)).toMatch(/^Nothing saved/);
 	expect(env.invoke).not.toHaveBeenCalled();
+});
+
+it("reports both duration responses without message identifiers or absolute times", async () => {
+	const debug = new AlbumSaveDebug();
+	const expiresAt = Date.now() + 3600000;
+	const dated = { ...msg, body: { ...msg.body, expirationType: null, expiresAt, viewableUntil: 0,
+		coverUrl: "https://example.invalid/private?signature=secret" } };
+	env.one.mockResolvedValue({ message: dated });
+	env.fresh.mockResolvedValue({ messages: [{ ...dated, body: { ...dated.body, viewableUntil: undefined } }] });
+	expect(await saveFromViewer(ref, yes, debug)).toContain("date but no sharing period");
+	const report = debug.report();
+	expect(report).toContain("Read message");
+	expect(report).toContain("Refresh");
+	expect(report).toContain("expirationType=null");
+	expect(report).toContain("expiresAt=+");
+	expect(report).toContain("viewableUntil=0");
+	expect(report).toContain("viewableUntil=missing");
+	expect(report).toContain("Access = unknown");
+	expect(report).not.toContain(ref.conversationId);
+	expect(report).not.toContain(String(expiresAt));
+	expect(report).not.toMatch(/https|signature|secret|example[.]invalid/);
+	expect(env.one).toHaveBeenCalledOnce();
+	expect(env.fresh).toHaveBeenCalledOnce();
+	expect(env.invoke).not.toHaveBeenCalled();
+});
+
+it("shows write status without copying native errors or media URLs", async () => {
+	const debug = new AlbumSaveDebug();
+	env.invoke.mockRejectedValueOnce("storage").mockRejectedValue("private url or token");
+	expect(await saveFromViewer(ref, yes, debug)).toMatch(/^Nothing saved/);
+	expect(debug.report()).toContain("Recheck");
+	expect(debug.report()).toContain("Write failed = storage");
+	expect(debug.report()).toContain("Saved=0 failed=2");
+	debug.writeFailure("private url or token");
+	expect(debug.report()).toContain("Write failed = unknown");
+	expect(debug.report()).not.toMatch(/private|token|https|ogmedia/);
+});
+
+it("clears the visible report on retry, dismissal and viewer destruction", () => {
+	const host = document.createElement("div");
+	const panel = createSavePanel(host, yes);
+	const debug = new AlbumSaveDebug();
+	debug.decision("locked");
+	panel.show("Access removed", debug);
+	expect(host.textContent).toContain("Access = locked");
+	expect(host.textContent).toContain("Copy debug");
+	panel.show("Checking");
+	expect(host.textContent).not.toContain("locked");
+	panel.show("Access removed", debug);
+	host.querySelector<HTMLButtonElement>("button:last-child")!.click();
+	expect(host.textContent).not.toContain("locked");
+	panel.destroy();
+	expect(host.childElementCount).toBe(0);
 });
 '''
     s += '''

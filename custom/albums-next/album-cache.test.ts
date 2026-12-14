@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import type { AlbumContentResponse } from "#lib/api/messaging/albums.ts";
+import { albumPhotoRenewal, loadAlbumSlides, openAlbumLightbox } from "#lib/components/album/album-lightbox.ts";
 import {
 	apiResponseMessageSchema,
 	type ApiResponseMessage,
@@ -116,8 +117,6 @@ vi.mock("@tauri-apps/api/core", () => ({
 
 describe("device gallery", () => {
 	it("keeps the last opened share first after a scan and confirms the loaded photo locally", async () => {
-		const { loadAlbumSlides, openAlbumLightbox } =
-			await import("#lib/components/album/album-lightbox.ts");
 		clearOpenedAlbums();
 		native.invoke.mockClear();
 		const share = apiResponseMessageSchema.parse({
@@ -180,8 +179,6 @@ describe("device gallery", () => {
 	});
 
 	it("marks received photos even after the viewer renews an expired URL", async () => {
-		const { loadAlbumSlides, albumPhotoRenewal } =
-			await import("#lib/components/album/album-lightbox.ts");
 		const photo = { ...item, remainingViews: -1, coverUrl: null };
 		api.getAlbumContent
 			.mockResolvedValueOnce({ ...album, content: [photo] })

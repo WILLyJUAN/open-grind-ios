@@ -18,10 +18,17 @@ export function ambiguousZeroDate({ body: b }: AlbumShare): boolean {
 		&& (b.viewableUntil == null || b.viewableUntil === 0);
 }
 
+// A timestamp without a sharing type isn't enough to identify the sender's choice.
+export function needsDurationRefresh(message: AlbumShare): boolean {
+	const b = message.body;
+	return ambiguousZeroDate(message) ||
+		(b.expirationType == null && (b.expiresAt != null || b.viewableUntil != null));
+}
+
 export function albumDuration(message: AlbumShare): "normal" | "once" | "timed" | "unknown" {
 	const b = message.body;
 	if (b.expirationType === "ONCE") return "once";
-	if (b.expirationType === "UNKNOWN" || ambiguousZeroDate(message)) return "unknown";
+	if (b.expirationType === "UNKNOWN" || needsDurationRefresh(message)) return "unknown";
 	// Chat messages can retain the legacy variant name after a sender updates
 	// the grant. Only accept an explicit indefinite grant for such variants.
 	if (b.expirationType === "INDEFINITE")
@@ -42,10 +49,9 @@ export function durationNotice(message: AlbumShare): string {
 		case "INDEFINITE": return "The sharing period and expiry date disagree. Reopen the chat to refresh.";
 		case "UNKNOWN": return "The server did not confirm whether this share has a time limit.";
 	}
-	const end = [b.expiresAt, b.viewableUntil].filter((n): n is number => n != null && n > 0);
-	const date = new Date(Math.min(...end));
-	if (!Number.isFinite(date.getTime())) return "The album expiry date could not be verified.";
-	return (date.getTime() > Date.now() ? "Album access ends " : "Album access ended ") + date.toLocaleString() + ".";
+	if (needsDurationRefresh(message))
+		return "The message includes a date but no sharing period. Unlimited access could not be confirmed.";
+	return "The server did not confirm whether this share has a time limit.";
 }
 
 export function albumCandidateOwner(message?: ApiResponseMessage): number | undefined {

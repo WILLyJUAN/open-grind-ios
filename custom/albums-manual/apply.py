@@ -18,7 +18,7 @@ def swap(s, old, new):
     return s.replace(old, new, 1)
 
 def sync(s):
-    s = swap(s, "albumCandidateOwner, isAlbumShare", "albumCandidateOwner, albumDuration, ambiguousZeroDate, durationNotice, isAlbumShare")
+    s = swap(s, "albumCandidateOwner, isAlbumShare", "albumCandidateOwner, albumDuration, durationNotice, isAlbumShare, needsDurationRefresh")
     a = s.index("// Never use history")
     b = s.index("export function allowedMedia", a)
     return s[:a] + '''// A displayed message supplies identity only, not permission to save.
@@ -35,7 +35,7 @@ type ShareCheck =
 	| { ok: false; reason: "unverified" | "locked" | "timed" | "once" | "unknown"; notice?: string };
 
 // A fresh match and the server's current grant are required. No chat data are logged.
-export async function checkShare(ref: ShareRef, current: () => boolean): Promise<ShareCheck> {
+export async function checkShare(ref: ShareRef, current: () => boolean, debug?: AlbumSaveDebug): Promise<ShareCheck> {
 	const epoch = accountEpoch();
 	const me = signedInProfileIdSnapshot();
 	const valid = () => current() && isAccountEpochCurrent(epoch) && me !== null && me === signedInProfileIdSnapshot();
@@ -43,19 +43,31 @@ export async function checkShare(ref: ShareRef, current: () => boolean): Promise
 	const unverified = { ok: false, reason: "unverified" } as const;
 	if (!valid() || !pathPart(ref.conversationId) || !pathPart(ref.messageId)) return unverified;
 	const { conversationId, messageId } = ref;
+	debug?.step("Read message");
 	let { message } = await getSingleMessage({ conversationId, messageId });
 	const matches = (candidate: ApiResponseMessage) =>
 		candidate.conversationId === conversationId && candidate.messageId === messageId && candidate.senderId === ref.owner;
-	if (!valid() || !matches(message)) return unverified;
-	const zeroNotice = !message.unsent && isAlbumShare(message) && message.body.albumId === ref.albumId
-		&& message.body.ownerProfileId === ref.owner && message.body.isViewable && ambiguousZeroDate(message)
+	if (!valid()) return unverified;
+	if (!matches(message)) {
+		debug?.step("Message mismatch");
+		return unverified;
+	}
+	debug?.message(message, ref);
+	const dateNotice = !message.unsent && isAlbumShare(message) && message.body.albumId === ref.albumId
+		&& message.body.ownerProfileId === ref.owner && message.body.isViewable && needsDurationRefresh(message)
 		? durationNotice(message) : undefined;
-	const unresolved = zeroNotice ? { ok: false, reason: "unknown", notice: zeroNotice } as const : unverified;
-	if (!message.unsent && (message.type === "Unknown" || zeroNotice)) {
-		if (zeroNotice) rememberShares([message], "Profile");
+	const unresolved = dateNotice ? { ok: false, reason: "unknown", notice: dateNotice } as const : unverified;
+	if (!message.unsent && (message.type === "Unknown" || dateNotice)) {
+		if (dateNotice) rememberShares([message], "Profile");
+		debug?.step("Refresh");
 		const { messages } = await refreshMessagesById({ conversationId, messageIds: [messageId] });
-		if (!valid() || messages.length !== 1 || !messages[0] || !matches(messages[0])) return unresolved;
+		if (!valid()) return unresolved;
+		if (messages.length !== 1 || !messages[0] || !matches(messages[0])) {
+			debug?.step(messages.length === 1 ? "Message mismatch" : "No unique match");
+			return unresolved;
+		}
 		message = messages[0];
+		debug?.message(message, ref);
 	}
 	if (message.unsent) {
 		rememberShares([message], "Profile");
@@ -68,15 +80,16 @@ export async function checkShare(ref: ShareRef, current: () => boolean): Promise
 	}
 	if (message.body.ownerProfileId !== ref.owner) return unverified;
 	const duration = albumDuration(message);
-	// A missing duration on the refresh cannot clear a conflicting zero date.
-	if (zeroNotice && duration === "normal" && message.body.expirationType !== "INDEFINITE") return unresolved;
+	// A second response with missing fields cannot resolve an ambiguous date.
+	if (dateNotice && duration === "normal" && message.body.expirationType !== "INDEFINITE") return unresolved;
 	rememberShares([message], "Profile");
 	if (duration !== "normal") return { ok: false, reason: duration, notice: durationNotice(message) };
 	return persistentOwner(message) === ref.owner ? { ok: true, message } : unverified;
 }
 
-export async function verifyShare(ref: ShareRef, current: () => boolean) {
-	const checked = await checkShare(ref, current);
+export async function verifyShare(ref: ShareRef, current: () => boolean, debug?: AlbumSaveDebug) {
+	const checked = await checkShare(ref, current, debug);
+	debug?.decision(checked.ok ? "ok" : checked.reason);
 	return checked.ok ? checked.message : undefined;
 }
 
@@ -101,6 +114,7 @@ def lightbox(s):
     s = swap(s, 'albumMediaUrl, confirmPhoto, reportAlbumItems', 'albumMediaUrl, reportAlbumItems, trackAlbumSave')
     s = swap(s, 'import { mount } from "svelte";', '''import { mount } from "svelte";
 import { allowedMedia, checkShare, saveAlbum, type ShareRef } from "#lib/chat/album-sync.ts";
+import { AlbumSaveDebug, createSavePanel } from "#lib/chat/album-save-debug.ts";
 import { matureContentCovered } from "#lib/components/mature-content/mature-content.ts";''')
     s = swap(s, 'async function loadAlbumSlides(albumId: number, cacheOwner?: number)', 'async function loadAlbumSlides(albumId: number, cacheOwner?: number, viewOwner?: number)')
     s = swap(s, 'const cached = cacheOwner === undefined ?', 'const cached = cacheOwner === undefined && viewOwner === undefined ?')
@@ -111,9 +125,11 @@ import { matureContentCovered } from "#lib/components/mature-content/mature-cont
     s = swap(s, '\titems: LightboxItem[];\n\tcacheOwner?: number;', '\titems: LightboxItem[];\n\tcacheOwner?: number;\n\tviewOwner?: number;')
     anchor = 'export function openAlbumLightbox({'
     s = swap(s, anchor, '''// Preview URLs are always untagged. Only a user click can start a disk write.
-export async function saveFromViewer(ref: ShareRef, active: () => boolean): Promise<string> {
+export async function saveFromViewer(ref: ShareRef, active: () => boolean, debug?: AlbumSaveDebug): Promise<string> {
 	try {
-		const checked = await checkShare(ref, active);
+		debug?.step("Check");
+		const checked = await checkShare(ref, active, debug);
+		debug?.decision(checked.ok ? "ok" : checked.reason);
 		if (!active()) return "";
 		if (!checked.ok) return checked.notice ?? {
 			unverified: "Could not verify this album. Reopen the chat and try again.",
@@ -122,16 +138,22 @@ export async function saveFromViewer(ref: ShareRef, active: () => boolean): Prom
 			once: "View-once albums cannot be saved.",
 			unknown: "The server did not confirm whether this share has a time limit.",
 		}[checked.reason];
+		debug?.step("Load album");
 		const slides = await loadAlbumSlides(ref.albumId, ref.owner);
 		if (!active()) return "";
-		if (!allowedMedia(slides, ref).length) return "No files can be saved. They may be restricted or not ready.";
-		const saved = await saveAlbum(ref, slides, active);
+		const eligible = allowedMedia(slides, ref).length;
+		debug?.media(slides.length, eligible);
+		if (!eligible) return "No files can be saved. They may be restricted or not ready.";
+		debug?.step("Queue");
+		const saved = await saveAlbum(ref, slides, active, debug);
 		if (!active()) return "";
+		debug?.finish(saved.saved, saved.failed);
 		if (saved.saved === 0) return "Nothing saved. Access may have changed, or storage or the connection is unavailable.";
 		return saved.failed || saved.saved < slides.length
 			? `Saved ${saved.saved} of ${slides.length} files. Some files were unavailable.`
 			: `Saved ${saved.saved} ${saved.saved === 1 ? "file" : "files"}.`;
 	} catch {
+		debug?.step("Request failed");
 		return active() ? "Could not check or save this album. Try again online." : "";
 	}
 }
@@ -159,21 +181,22 @@ export async function saveFromViewer(ref: ShareRef, active: () => boolean): Prom
 					onInit: (button, pswp) => {
 						button.style.cssText = "width:auto;min-width:52px;padding:0 10px;color:white;font-size:14px";
 						button.setAttribute("data-pswp-interactive", "");
-						const status = document.createElement("div");
-						status.setAttribute("role", "status");
-						status.style.cssText = "position:absolute;top:calc(env(safe-area-inset-top, 0px) + 60px);right:12px;max-width:min(270px, 85vw);padding:8px 12px;border-radius:9px;background:#262626;color:white;font-size:13px;pointer-events:none;z-index:100";
-						status.hidden = true;
-						pswp.element?.append(status);
+						if (!pswp.element) return;
+						const panel = createSavePanel(pswp.element, active);
+						pswp.on("destroy", () => {
+							signal.removeEventListener("abort", panel.destroy);
+							panel.destroy();
+						});
+						signal.addEventListener("abort", panel.destroy, { once: true });
 						button.addEventListener("click", () => {
 							if (!active() || !(button instanceof HTMLButtonElement) || button.disabled) return;
 							button.disabled = true;
 							button.textContent = "Saving…";
-							status.hidden = false;
-							status.textContent = "Checking current album access…";
-							void trackAlbumSave(saveRef.albumId, saveFromViewer(saveRef, canSave)).then((message) => {
+							const debug = new AlbumSaveDebug();
+							panel.show("Checking current album access…");
+							void trackAlbumSave(saveRef.albumId, saveFromViewer(saveRef, canSave, debug)).then((message) => {
 								if (closed || signal.aborted) return;
-								status.textContent = message;
-								status.hidden = !message;
+								panel.show(message, debug);
 								if (message.startsWith("Saved ")) onSaved?.();
 							}).finally(() => {
 								button.disabled = false;

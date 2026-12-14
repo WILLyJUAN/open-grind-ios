@@ -29,7 +29,7 @@ def patch(path, *edits):
     files[p] = text
 
 copy("received-albums.svelte", "src/routes/(protected)/received-albums/+page.svelte", "received-albums.svelte")
-for name in ("album-sync.ts", "album-library.ts"):
+for name in ("album-sync.ts", "album-library.ts", "album-save-debug.ts"):
     copy(name, "src/lib/chat/" + name)
 for name in ("album-library.test.ts", "album-gallery.svelte.test.ts"):
     if (HERE / name).exists():

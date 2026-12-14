@@ -4,6 +4,7 @@ import { signedInProfileIdSnapshot } from "#lib/api/current-session.ts";
 import { getSingleMessage, refreshMessagesById } from "#lib/api/messaging/messages.ts";
 import type { ApiResponseMessage } from "#lib/model/messaging/messages.ts";
 import { currentPlatform } from "#lib/platform/os.ts";
+import type { AlbumSaveDebug } from "./album-save-debug.ts";
 import { albumCandidateOwner, isAlbumShare, persistentOwner } from "./album-cache.ts";
 import { rememberShares, type OpenedAlbum } from "./opened-albums.ts";
 
@@ -21,7 +22,7 @@ export function reference(message: ApiResponseMessage | undefined, fromHistory =
 
 // Never use history as proof of entitlement. Do not accept a different sender,
 // conversation, album, expired message or an unavailable account after an await.
-export async function verifyShare(ref: ShareRef, current: () => boolean) {
+export async function verifyShare(ref: ShareRef, current: () => boolean, _debug?: AlbumSaveDebug) {
 	const epoch = accountEpoch();
 	const me = signedInProfileIdSnapshot();
 	const valid = () => current() && isAccountEpochCurrent(epoch) && me !== null && me === signedInProfileIdSnapshot();
@@ -68,23 +69,36 @@ export function saveAlbum(
 	ref: ShareRef,
 	slides: MediaRef[],
 	current: () => boolean,
+	debug?: AlbumSaveDebug,
 ): Promise<Status> {
 	const epoch = accountEpoch();
 	const me = signedInProfileIdSnapshot();
 	const valid = () => current() && isAccountEpochCurrent(epoch) && me !== null && me === signedInProfileIdSnapshot();
 	const files = allowedMedia(slides, ref);
 	const count = { eligible: files.length, saved: 0, failed: 0 };
-	if (!valid() || !files.length) return Promise.resolve(count);
+	if (!valid() || !files.length) {
+		debug?.step("Stopped");
+		return Promise.resolve(count);
+	}
 	const id = [epoch, me, ref.owner, ref.albumId, ref.messageId, ...files.map((file) => file.contentId)].join(":");
 	const inFlight = pending.get(id);
-	if (inFlight) return inFlight;
+	if (inFlight) {
+		debug?.step("Already queued");
+		return inFlight;
+	}
 	const task = queue.then(async () => {
-		if (!valid()) return count;
+		if (!valid()) {
+			debug?.step("Stopped");
+			return count;
+		}
+		debug?.step("Recheck");
 		try {
-			if (!(await verifyShare(ref, valid))) return { ...count, failed: count.eligible };
+			if (!(await verifyShare(ref, valid, debug))) return { ...count, failed: count.eligible };
 		} catch {
+			debug?.step("Recheck failed");
 			return { ...count, failed: count.eligible };
 		}
+		debug?.step("Write");
 		for (const file of files) {
 			const url = file.url.replace(/&retry=[0-9]+$/, "");
 			if (!valid()) break;
@@ -99,7 +113,8 @@ export function saveAlbum(
 						throw new Error("Invalid album range");
 					offset = next;
 				}
-			} catch {
+			} catch (error) {
+				if (count.failed === 0) debug?.writeFailure(error);
 				count.failed++;
 			}
 		}
