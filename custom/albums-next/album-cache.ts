@@ -10,16 +10,42 @@ export function isAlbumShare(message?: ApiResponseMessage): message is AlbumShar
 	return message?.type === "Album" || message?.type === "ExpiringAlbum" || message?.type === "ExpiringAlbumV2";
 }
 
+// A zero date alone cannot establish either unlimited or time-limited access.
+export function ambiguousZeroDate({ body: b }: AlbumShare): boolean {
+	return (b.expirationType == null || b.expirationType === "INDEFINITE")
+		&& (b.expiresAt === 0 || b.viewableUntil === 0)
+		&& (b.expiresAt == null || b.expiresAt === 0)
+		&& (b.viewableUntil == null || b.viewableUntil === 0);
+}
+
 export function albumDuration(message: AlbumShare): "normal" | "once" | "timed" | "unknown" {
 	const b = message.body;
 	if (b.expirationType === "ONCE") return "once";
-	if (b.expirationType === "UNKNOWN") return "unknown";
+	if (b.expirationType === "UNKNOWN" || ambiguousZeroDate(message)) return "unknown";
 	// Chat messages can retain the legacy variant name after a sender updates
 	// the grant. Only accept an explicit indefinite grant for such variants.
 	if (b.expirationType === "INDEFINITE")
 		return b.expiresAt === null && b.viewableUntil == null ? "normal" : "unknown";
 	if (b.expirationType != null || b.expiresAt !== null || b.viewableUntil != null) return "timed";
 	return message.type === "Album" ? "normal" : "unknown";
+}
+
+export function durationNotice(message: AlbumShare): string {
+	if (ambiguousZeroDate(message))
+		return "The album returned a zero expiry date. Unlimited access could not be confirmed.";
+	const b = message.body;
+	switch (b.expirationType) {
+		case "TEN_MINUTES": return "This album has a 10-minute sharing limit.";
+		case "ONE_HOUR": return "This album has a 1-hour sharing limit.";
+		case "ONE_DAY": return "This album has a 24-hour sharing limit.";
+		case "ONCE": return "View-once albums cannot be saved.";
+		case "INDEFINITE": return "The sharing period and expiry date disagree. Reopen the chat to refresh.";
+		case "UNKNOWN": return "The server did not confirm whether this share has a time limit.";
+	}
+	const end = [b.expiresAt, b.viewableUntil].filter((n): n is number => n != null && n > 0);
+	const date = new Date(Math.min(...end));
+	if (!Number.isFinite(date.getTime())) return "The album expiry date could not be verified.";
+	return (date.getTime() > Date.now() ? "Album access ends " : "Album access ended ") + date.toLocaleString() + ".";
 }
 
 export function albumCandidateOwner(message?: ApiResponseMessage): number | undefined {
@@ -81,9 +107,7 @@ registerAccountCache({
 export function beginAlbumOpen(message: ApiResponseMessage) {
 	if (!isAlbumShare(message)) return;
 	const duration = albumDuration(message);
-	const status = duration === "once" ? "View-once albums stay in the chat."
-		: duration === "timed" ? "This share has a time limit."
-		: duration === "unknown" ? "The app could not verify whether this album has a time limit."
+	const status = duration !== "normal" ? durationNotice(message)
 		: persistentOwner(message) !== undefined ? "Tap Save in the album viewer to download photos and videos."
 		: !message.body.isViewable ? "This album is locked."
 		: "Could not verify this album’s sender or account.";

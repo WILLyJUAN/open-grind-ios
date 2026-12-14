@@ -18,13 +18,61 @@ it("manual save rechecks an album rejected by stale chat metadata", async () => 
 });
 
 it.each([
-	["ONE_HOUR", "The sender’s current share has a time limit."],
+	["TEN_MINUTES", "This album has a 10-minute sharing limit."],
+	["ONE_HOUR", "This album has a 1-hour sharing limit."],
+	["ONE_DAY", "This album has a 24-hour sharing limit."],
 	["ONCE", "View-once albums cannot be saved."],
 	["UNKNOWN", "The server did not confirm whether this share has a time limit."],
 ])("manual save rejects a fresh %s grant before downloading", async (expirationType, reason) => {
 	env.one.mockResolvedValue({ message: { ...msg, body: { ...msg.body, expirationType } } });
 	expect(await saveFromViewer(ref, yes)).toBe(reason);
+	expect(env.fresh).not.toHaveBeenCalled();
 	expect(env.album).not.toHaveBeenCalled();
+	expect(env.invoke).not.toHaveBeenCalled();
+});
+
+it.each([
+	{ expirationType: null, expiresAt: 0 },
+	{ expirationType: null, viewableUntil: 0 },
+	{ expirationType: "INDEFINITE", expiresAt: 0, viewableUntil: 0 },
+])("resolves a zero expiry only with a confirmed indefinite share: %j", async (change) => {
+	env.one.mockResolvedValue({ message: { ...msg, body: { ...msg.body, ...change } } });
+	env.fresh.mockResolvedValue({ messages: [msg] });
+	expect(await saveFromViewer(ref, yes)).toMatch(/^Saved 2 of 3/);
+	expect(env.fresh).toHaveBeenCalledWith({ conversationId: ref.conversationId, messageIds: [ref.messageId] });
+	expect(env.invoke).toHaveBeenCalledTimes(2);
+	expect(albumCards(openedAlbums())).toHaveLength(1);
+});
+
+it.each([
+	{ body: { ...msg.body, expirationType: null } },
+	{ body: { ...msg.body, viewableUntil: 0 } },
+	{ body: { ...msg.body, expirationType: "ONCE" } },
+	{ body: { ...msg.body, expirationType: "ONE_HOUR" } },
+	{ body: { ...msg.body, isViewable: false } },
+	{ body: { ...msg.body, ownerProfileId: 88 } },
+	{ body: { ...msg.body, albumId: 88 } },
+	{ messageId: "other" }, { conversationId: "other" }, { senderId: 88 }, { unsent: true },
+])("does not resolve a zero expiry from inconsistent refresh data: %j", async (change) => {
+	env.one.mockResolvedValue({ message: { ...msg, body: { ...msg.body, expirationType: null, expiresAt: 0 } } });
+	env.fresh.mockResolvedValue({ messages: [{ ...msg, ...change }] });
+	expect(await saveFromViewer(ref, yes)).not.toMatch(/^Saved/);
+	expect(env.fresh).toHaveBeenCalledOnce();
+	expect(env.album).not.toHaveBeenCalled();
+	expect(env.invoke).not.toHaveBeenCalled();
+});
+
+it("reports an unresolved zero date separately from a real timer", async () => {
+	env.one.mockResolvedValue({ message: { ...msg, body: { ...msg.body, expirationType: null, viewableUntil: 0 } } });
+	expect(await saveFromViewer(ref, yes)).toContain("zero expiry date");
+	expect(env.invoke).not.toHaveBeenCalled();
+});
+
+it("shows the expiry time when the server supplies a date without a duration", async () => {
+	const when = Date.now() + 3600000;
+	env.one.mockResolvedValue({ message: { ...msg, body: { ...msg.body, expirationType: null, expiresAt: when, viewableUntil: 0 } } });
+	expect(await saveFromViewer(ref, yes)).toContain(new Date(when).toLocaleString());
+	expect(env.fresh).not.toHaveBeenCalled();
 	expect(env.invoke).not.toHaveBeenCalled();
 });
 

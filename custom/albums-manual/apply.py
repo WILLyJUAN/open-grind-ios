@@ -18,7 +18,7 @@ def swap(s, old, new):
     return s.replace(old, new, 1)
 
 def sync(s):
-    s = swap(s, "albumCandidateOwner, isAlbumShare", "albumCandidateOwner, albumDuration, isAlbumShare")
+    s = swap(s, "albumCandidateOwner, isAlbumShare", "albumCandidateOwner, albumDuration, ambiguousZeroDate, durationNotice, isAlbumShare")
     a = s.index("// Never use history")
     b = s.index("export function allowedMedia", a)
     return s[:a] + '''// A displayed message supplies identity only, not permission to save.
@@ -32,7 +32,7 @@ export function manualReference(message?: ApiResponseMessage): ShareRef | undefi
 
 type ShareCheck =
 	| { ok: true; message: Extract<ApiResponseMessage, { type: "Album" | "ExpiringAlbum" | "ExpiringAlbumV2" }> }
-	| { ok: false; reason: "unverified" | "locked" | "timed" | "once" | "unknown" };
+	| { ok: false; reason: "unverified" | "locked" | "timed" | "once" | "unknown"; notice?: string };
 
 // A fresh match and the server's current grant are required. No chat data are logged.
 export async function checkShare(ref: ShareRef, current: () => boolean): Promise<ShareCheck> {
@@ -47,9 +47,14 @@ export async function checkShare(ref: ShareRef, current: () => boolean): Promise
 	const matches = (candidate: ApiResponseMessage) =>
 		candidate.conversationId === conversationId && candidate.messageId === messageId && candidate.senderId === ref.owner;
 	if (!valid() || !matches(message)) return unverified;
-	if (message.type === "Unknown" && !message.unsent) {
+	const zeroNotice = !message.unsent && isAlbumShare(message) && message.body.albumId === ref.albumId
+		&& message.body.ownerProfileId === ref.owner && message.body.isViewable && ambiguousZeroDate(message)
+		? durationNotice(message) : undefined;
+	const unresolved = zeroNotice ? { ok: false, reason: "unknown", notice: zeroNotice } as const : unverified;
+	if (!message.unsent && (message.type === "Unknown" || zeroNotice)) {
+		if (zeroNotice) rememberShares([message], "Profile");
 		const { messages } = await refreshMessagesById({ conversationId, messageIds: [messageId] });
-		if (!valid() || messages.length !== 1 || !messages[0] || !matches(messages[0])) return unverified;
+		if (!valid() || messages.length !== 1 || !messages[0] || !matches(messages[0])) return unresolved;
 		message = messages[0];
 	}
 	if (message.unsent) {
@@ -57,11 +62,16 @@ export async function checkShare(ref: ShareRef, current: () => boolean): Promise
 		return { ok: false, reason: "locked" };
 	}
 	if (!isAlbumShare(message) || message.body.albumId !== ref.albumId) return unverified;
-	rememberShares([message], "Profile");
-	if (!message.body.isViewable || message.body.ownerProfileId === null) return { ok: false, reason: "locked" };
+	if (!message.body.isViewable || message.body.ownerProfileId === null) {
+		rememberShares([message], "Profile");
+		return { ok: false, reason: "locked" };
+	}
 	if (message.body.ownerProfileId !== ref.owner) return unverified;
 	const duration = albumDuration(message);
-	if (duration !== "normal") return { ok: false, reason: duration };
+	// A missing duration on the refresh cannot clear a conflicting zero date.
+	if (zeroNotice && duration === "normal" && message.body.expirationType !== "INDEFINITE") return unresolved;
+	rememberShares([message], "Profile");
+	if (duration !== "normal") return { ok: false, reason: duration, notice: durationNotice(message) };
 	return persistentOwner(message) === ref.owner ? { ok: true, message } : unverified;
 }
 
@@ -105,10 +115,10 @@ export async function saveFromViewer(ref: ShareRef, active: () => boolean): Prom
 	try {
 		const checked = await checkShare(ref, active);
 		if (!active()) return "";
-		if (!checked.ok) return {
+		if (!checked.ok) return checked.notice ?? {
 			unverified: "Could not verify this album. Reopen the chat and try again.",
 			locked: "The album is locked or access was removed.",
-			timed: "The sender’s current share has a time limit.",
+			timed: "This album has a time limit.",
 			once: "View-once albums cannot be saved.",
 			unknown: "The server did not confirm whether this share has a time limit.",
 		}[checked.reason];
