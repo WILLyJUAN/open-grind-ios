@@ -10,6 +10,7 @@
 		isAccountEpochCurrent,
 	} from "#lib/api/account-caches.ts";
 	import { openedAlbums } from "#lib/chat/opened-albums.ts";
+	import { lastAlbumAttempt } from "#lib/chat/album-cache.ts";
 	import { listSaved, type LocalAlbum } from "#lib/chat/offline-albums.ts";
 	import { matureContentCovered } from "#lib/components/mature-content/mature-content.ts";
 	import { screenRoot } from "#lib/components/navigation/stack/screen-root.ts";
@@ -26,6 +27,8 @@
 	let loading = $state(true);
 	let failed = $state(false);
 	let notice = $state("");
+	let result = $state("");
+	let request = 0;
 	const epoch = accountEpoch();
 	let disposed = false;
 	let viewer: AbortController | null = null;
@@ -38,21 +41,44 @@
 	const covered = $derived(matureContentCovered());
 
 	async function reload() {
+		const current = ++request;
 		loading = true;
 		failed = false;
 		try {
-			const albums = await listSaved(data.ourProfileId, openedAlbums());
-			if (active()) saved = albums;
+			const attempt = await lastAlbumAttempt();
+			if (!active() || current !== request) return;
+			const history = openedAlbums();
+			const albums = await listSaved(data.ourProfileId, history);
+			if (active() && current === request) {
+				saved = albums;
+				const recent = history[0];
+				const lastSaved =
+					!!recent?.openedAt &&
+					!!recent.cacheOwner &&
+					albums.some((a) => a.id === recent.cacheOwner + "/" + recent.albumId);
+				result = lastSaved
+					? "Available on device"
+					: attempt?.album === recent?.albumId
+						? (attempt?.status ?? "")
+						: "";
+			}
 		} catch {
-			if (active()) failed = true;
+			if (active() && current === request) failed = true;
 		} finally {
-			if (active()) loading = false;
+			if (active() && current === request) loading = false;
 		}
 	}
 
 	onMount(() => {
 		void reload();
+		const refresh = () => {
+			if (active() && !document.hidden) void reload();
+		};
+		window.addEventListener("pageshow", refresh);
+		document.addEventListener("visibilitychange", refresh);
 		return () => {
+			window.removeEventListener("pageshow", refresh);
+			document.removeEventListener("visibilitychange", refresh);
 			disposed = true;
 			viewer?.abort();
 		};
@@ -128,6 +154,7 @@
 				onclick={() => {
 					tab = "chats";
 					query = "";
+					void reload();
 				}}>From chats</button
 			>
 		</div>
@@ -144,7 +171,7 @@
 			/>
 		</label>
 		{#if tab === "chats"}
-			<ChatAlbums {query} />
+			<ChatAlbums {query} {result} />
 		{:else if covered}
 			<p class="py-10 text-center text-sm text-muted-foreground">
 				Media is hidden by your visibility settings.
@@ -171,8 +198,16 @@
 				<p class="text-sm text-muted-foreground">
 					{query
 						? "Try another sender name."
-						: "Open an eligible album in a chat. Viewed photos and fully loaded videos will appear here."}
+						: result ||
+							"Open an eligible album in a chat. Viewed photos and fully loaded videos will appear here."}
 				</p>
+				{#if !query}
+					<button
+						type="button"
+						class="min-h-11 rounded-full bg-secondary px-4 text-sm font-semibold"
+						onclick={() => void reload()}>Refresh saved albums</button
+					>
+				{/if}
 			</div>
 		{:else}
 			<p class="flex items-center gap-2 text-sm text-muted-foreground">

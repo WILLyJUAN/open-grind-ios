@@ -1,6 +1,6 @@
 import z from "zod";
 import type { ApiResponseMessage } from "#lib/model/messaging/messages.ts";
-import { persistentOwner } from "./album-cache.ts";
+import { beginAlbumOpen, persistentOwner } from "./album-cache.ts";
 import { registerAccountCache } from "#lib/api/account-caches.ts";
 import { signedInProfileIdSnapshot } from "#lib/api/current-session.ts";
 
@@ -13,6 +13,7 @@ const entrySchema = z.object({
 	messageId: z.string().min(1).max(200),
 	sender: z.string().max(200),
 	timestamp: z.number().finite().nonnegative(),
+	openedAt: z.number().finite().nonnegative().optional(),
 });
 export type OpenedAlbum = z.infer<typeof entrySchema>;
 const prefix = "open-grind:album-history:v1:";
@@ -48,6 +49,7 @@ function write(entries: z.infer<typeof entrySchema>[]): boolean {
 export function rememberShares(
 	messages: ApiResponseMessage[],
 	sender: string,
+	openedAt?: number,
 ): void {
 	const me = signedInProfileIdSnapshot();
 	if (me === null) return;
@@ -70,6 +72,8 @@ export function rememberShares(
 		const body = message.body;
 		const owner = body.ownerProfileId ?? message.senderId;
 		if (owner === me || message.senderId === me) continue;
+		if (openedAt !== undefined) beginAlbumOpen(message);
+		const previous = rows.get(key);
 		const kind =
 			body.expirationType === "ONCE"
 				? "once"
@@ -87,17 +91,23 @@ export function rememberShares(
 			conversationId: message.conversationId,
 			messageId: message.messageId,
 			timestamp: message.timestamp,
-			sender: sender || "Profile",
+			openedAt: openedAt ?? previous?.openedAt,
+			sender: (sender && sender !== "Profile"
+				? sender
+				: previous?.sender || "Profile"
+			).slice(0, 200),
 		});
 		if (!parsed.success) continue;
 		rows.set(key, parsed.data);
 		changed = true;
 	}
-	if (changed)
-		write([...rows.values()].sort((a, b) => a.timestamp - b.timestamp));
+	if (changed) write([...rows.values()].sort(byOpened));
+}
+function byOpened(a: OpenedAlbum, b: OpenedAlbum) {
+	return (a.openedAt ?? 0) - (b.openedAt ?? 0) || a.timestamp - b.timestamp;
 }
 export function openedAlbums(): OpenedAlbum[] {
-	return read().sort((a, b) => b.timestamp - a.timestamp);
+	return read().sort(byOpened).reverse();
 }
 export function clearOpenedAlbums(): boolean {
 	try {

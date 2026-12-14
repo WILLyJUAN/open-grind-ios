@@ -271,8 +271,8 @@ impl Disk {
 		if !exists {
 			replace_private(&path, bytes)?;
 		}
-		self.index.insert(
-			id,
+		let previous = self.index.insert(
+			id.clone(),
 			Entry {
 				blob,
 				mime,
@@ -281,7 +281,15 @@ impl Disk {
 				legacy: false,
 			},
 		);
-		self.commit(old_size)
+		if let Err(error) = self.commit(old_size) {
+			// A failed index update must not appear as an offline success.
+			self.index.remove(&id);
+			if let Some(entry) = previous {
+				self.index.insert(id, entry);
+			}
+			return Err(error);
+		}
+		Ok(())
 	}
 
 	fn commit(&self, old_size: u64) -> io::Result<()> {
@@ -299,6 +307,18 @@ impl Disk {
 mod tests {
 	use super::*;
 	use crate::scratch_dir::ScratchDir;
+
+	#[test]
+	fn failed_index_commit_is_not_a_saved_file() {
+		let root = ScratchDir::new();
+		let mut disk = Disk::open(root.to_owned(), LIMIT).unwrap();
+		fs::create_dir(root.join(INDEX)).unwrap();
+		let id = digest(b"missing");
+		assert!(disk
+			.write(id.clone(), b"test", "image/jpeg".into(), 4, None)
+			.is_err());
+		assert!(disk.read(&id, None).is_none());
+	}
 
 	fn save(disk: &mut Disk, id: &str, data: &[u8]) {
 		disk.write(

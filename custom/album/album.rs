@@ -150,7 +150,11 @@ impl<R: Runtime> Asset<R> {
 		let fetched = fetch(&self.app, url, *fetcher, range.as_deref())
 			.await
 			.ok()?;
-		let mime = fetched.content_type?;
+		let mime = if video {
+			fetched.content_type?
+		} else {
+			photo_type(fetched.content_type.as_deref(), &fetched.body)?
+		};
 		let length = fetched.body.len() as u64;
 		if length == 0
 			|| !mime.starts_with(if video { "video/" } else { "image/" })
@@ -169,10 +173,20 @@ impl<R: Runtime> Asset<R> {
 		}
 		let bytes = fetched.body.clone();
 		let kind = mime.clone();
-		access(self.generation, move |d| {
+		let written = access(self.generation, move |d| {
 			d.write(id, &bytes, kind, total, saved).ok()
 		})
 		.await;
+		if written.is_none() && !video && self.active() {
+			// Keep the loaded photo available for the viewer's single retry.
+			proxy.cache.lock().await.put(
+				cache_key(url),
+				CachedMedia {
+					content_type: Some(mime.clone()),
+					body: fetched.body.clone(),
+				},
+			);
+		}
 		Some(Block {
 			media: CachedMedia {
 				content_type: Some(mime),
@@ -219,6 +233,105 @@ impl<R: Runtime> Chunks for Reader<R> {
 	}
 }
 
+fn photo_type(header: Option<&str>, body: &[u8]) -> Option<String> {
+	let mime = header
+		.unwrap_or_default()
+		.split(';')
+		.next()?
+		.trim()
+		.to_ascii_lowercase();
+	if mime.starts_with("image/") {
+		return Some(mime);
+	}
+	// Some CDNs deliver photos with a missing or generic Content-Type.
+	let detected = if body.starts_with(&[0xff, 0xd8, 0xff]) {
+		"image/jpeg"
+	} else if body.starts_with(b"\x89PNG\r\n\x1a\n") {
+		"image/png"
+	} else if body.starts_with(b"RIFF") && body.get(8..12) == Some(b"WEBP") {
+		"image/webp"
+	} else if body.starts_with(b"GIF89a") || body.starts_with(b"GIF87a") {
+		"image/gif"
+	} else {
+		return None;
+	};
+	Some(detected.to_owned())
+}
+
+fn describe(target: &Target, query: &str) -> Option<SavedItem> {
+	let ([me, owner, album, item], tag) = scope(query)?;
+	let video = target.fetcher == MediaFetcher::MediaPlayer;
+	let key =
+		digest(format!("{tag}:{video}:{}", cache_key(&target.url)).as_bytes());
+	Some(SavedItem {
+		profile: me,
+		owner,
+		album,
+		item,
+		key,
+		video,
+		saved: std::time::SystemTime::now()
+			.duration_since(std::time::UNIX_EPOCH)
+			.unwrap_or_default()
+			.as_millis() as u64,
+	})
+}
+
+// A completed photo may have come from the regular in-memory proxy. This
+// confirmation path never downloads anything and only accepts the current user.
+pub(crate) async fn confirm_photo<R: Runtime>(
+	app: &AppHandle<R>,
+	target: &Target,
+	query: &str,
+) -> Result<(), &'static str> {
+	let generation = GENERATION.load(Ordering::SeqCst);
+	let saved = describe(target, query).ok_or("tag")?;
+	let me = saved.profile;
+	if saved.video || account(app) != Some(me) {
+		return Err("account");
+	}
+	let media = app
+		.state::<MediaProxy>()
+		.cached(cache_key(&target.url))
+		.await;
+	let result = access(generation, move |disk| {
+		if disk.complete(me, &saved.key, BLOCK).is_some() {
+			return Some(Ok(()));
+		}
+		let Some(photo) = media else {
+			return Some(Err("missing"));
+		};
+		let Some(mime) = photo_type(photo.content_type.as_deref(), &photo.body)
+		else {
+			return Some(Err("format"));
+		};
+		let key = saved.key.clone();
+		let total = photo.body.len() as u64;
+		let written = disk.write(
+			block_id(&key, 0),
+			&photo.body,
+			mime,
+			total,
+			Some(saved),
+		);
+		Some(
+			if written.is_ok() && disk.complete(me, &key, BLOCK).is_some() {
+				Ok(())
+			} else {
+				Err("write")
+			},
+		)
+	})
+	.await
+	.ok_or("storage")?;
+	if generation != GENERATION.load(Ordering::SeqCst)
+		|| account(app) != Some(me)
+	{
+		return Err("account");
+	}
+	result
+}
+
 // None hands unsupported CDN replies and transport errors back to the
 // regular proxy, preserving its normal failure reporting and URL renewal.
 pub(crate) async fn serve<R: Runtime>(
@@ -228,23 +341,11 @@ pub(crate) async fn serve<R: Runtime>(
 	range: Option<&str>,
 	head: bool,
 ) -> Option<Response<Vec<u8>>> {
-	let ([me, owner, album, item], tag) = scope(query)?;
+	let saved = describe(target, query)?;
 	let generation = GENERATION.load(Ordering::SeqCst);
-	let video = target.fetcher == MediaFetcher::MediaPlayer;
-	let key =
-		digest(format!("{tag}:{video}:{}", cache_key(&target.url)).as_bytes());
-	let saved = SavedItem {
-		profile: me,
-		owner,
-		album,
-		item,
-		key: key.clone(),
-		video,
-		saved: std::time::SystemTime::now()
-			.duration_since(std::time::UNIX_EPOCH)
-			.unwrap_or_default()
-			.as_millis() as u64,
-	};
+	let me = saved.profile;
+	let key = saved.key.clone();
+	let video = saved.video;
 	let asset = Asset {
 		app: app.clone(),
 		me,
@@ -430,6 +531,20 @@ async fn respond_asset<R: Runtime>(
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[test]
+	fn generic_photo_responses_require_recognized_bytes() {
+		assert_eq!(
+			photo_type(Some("application/octet-stream"), &[255, 216, 255, 225])
+				.as_deref(),
+			Some("image/jpeg")
+		);
+		assert_eq!(
+			photo_type(None, b"\x89PNG\r\n\x1a\n").as_deref(),
+			Some("image/png")
+		);
+		assert_eq!(photo_type(None, b"<html>no</html>"), None);
+	}
 
 	#[test]
 	fn tags_are_scoped_to_a_recipient_and_item() {

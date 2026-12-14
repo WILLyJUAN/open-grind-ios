@@ -5,7 +5,11 @@ import {
 	apiResponseMessageSchema,
 	type ApiResponseMessage,
 } from "#lib/model/messaging/messages.ts";
-import { albumMediaUrl, persistentOwner } from "./album-cache.ts";
+import {
+	albumMediaUrl,
+	persistentOwner,
+	lastAlbumAttempt,
+} from "./album-cache.ts";
 
 vi.mock("#lib/api/current-session.ts", () => ({
 	signedInProfileIdSnapshot: () => 42,
@@ -98,7 +102,11 @@ import {
 const native = vi.hoisted(() => ({ invoke: vi.fn() }));
 const api = vi.hoisted(() => ({ getAlbumContent: vi.fn() }));
 vi.mock("#lib/api/messaging/albums.ts", () => api);
-vi.mock("#lib/util/photoswipe/index.ts", () => ({}));
+const viewer = vi.hoisted(() => ({
+	openLightbox: vi.fn(),
+	applyPhotoSwipeComponent: vi.fn(),
+}));
+vi.mock("#lib/util/photoswipe/index.ts", () => viewer);
 vi.mock("#lib/util/photoswipe/reply.ts", () => ({}));
 vi.mock("@tauri-apps/api/core", () => ({
 	invoke: native.invoke,
@@ -107,6 +115,70 @@ vi.mock("@tauri-apps/api/core", () => ({
 }));
 
 describe("device gallery", () => {
+	it("keeps the last opened share first after a scan and confirms the loaded photo locally", async () => {
+		const { loadAlbumSlides, openAlbumLightbox } =
+			await import("#lib/components/album/album-lightbox.ts");
+		clearOpenedAlbums();
+		native.invoke.mockClear();
+		const share = apiResponseMessageSchema.parse({
+			...message,
+			conversationId: "thread",
+			messageId: "old",
+			timestamp: 100,
+			body: {
+				...body,
+				expirationType: 0,
+				albumId: 8,
+				hasUnseenContent: false,
+				coverUrl: null,
+				hasVideo: false,
+				hasPhoto: true,
+			},
+		});
+		rememberShares([share], "Sender", 300);
+		rememberShares(
+			[share, { ...share, messageId: "new", timestamp: 200 }],
+			"Profile",
+		);
+		expect(openedAlbums()[0]).toMatchObject({
+			messageId: "old",
+			openedAt: 300,
+			sender: "Sender",
+			kind: "normal",
+		});
+		const cacheOwner = persistentOwner(share);
+		api.getAlbumContent.mockResolvedValueOnce({
+			...album,
+			content: [{ ...item, contentType: "PHOTO", remainingViews: -1 }],
+		});
+		const slides = await loadAlbumSlides(8, cacheOwner);
+		const on = vi.fn();
+		viewer.openLightbox.mockImplementationOnce(({ configure }) =>
+			configure({ on }),
+		);
+		await openAlbumLightbox({
+			albumId: 8,
+			slides,
+			cacheOwner,
+			signal: new AbortController().signal,
+			onClosed: vi.fn(),
+		});
+		const loaded = on.mock.calls.find(([name]) => name === "loadComplete")?.[1];
+		loaded({ content: { index: 0 }, isError: true });
+		expect(native.invoke).not.toHaveBeenCalled();
+		native.invoke.mockRejectedValueOnce("write");
+		loaded({ content: { index: 0 } });
+		expect((await lastAlbumAttempt())?.status).toContain("storage");
+		expect(native.invoke).toHaveBeenCalledExactlyOnceWith(
+			"confirm_album_photo",
+			{ src: slides[0]?.url },
+		);
+		native.invoke.mockResolvedValueOnce(undefined);
+		loaded({ content: { index: 0 } });
+		expect((await lastAlbumAttempt())?.saved).toBe(true);
+		native.invoke.mockClear();
+	});
+
 	it("marks received photos even after the viewer renews an expired URL", async () => {
 		const { loadAlbumSlides, albumPhotoRenewal } =
 			await import("#lib/components/album/album-lightbox.ts");
@@ -144,6 +216,12 @@ describe("device gallery", () => {
 		[null, true],
 		[undefined, true],
 		["INDEFINITE", true],
+		[0, true],
+		[1, false],
+		[2, false],
+		[3, false],
+		[4, false],
+		[5, false],
 		["ONCE", false],
 		["ONE_DAY", false],
 		["UNRECOGNIZED_LIMIT", false],
@@ -168,6 +246,7 @@ describe("device gallery", () => {
 			});
 			rememberShares([share], "User");
 			expect(openedAlbums()).toHaveLength(1);
+			if (expirationType === 1) expect(openedAlbums()[0]?.kind).toBe("once");
 			expect(openedAlbums()[0]?.cacheOwner).toBe(eligible ? 5 : undefined);
 			const restored = apiResponseMessageSchema.parse(
 				JSON.parse(JSON.stringify(share)),

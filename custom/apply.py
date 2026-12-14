@@ -235,7 +235,12 @@ x = replace(x, "const album = new AlbumMessageState({ message: () => message });
 		if (original && !media.clone && !album.isOurAlbum)
 			rememberShares([original], conversationState().profile?.name || "Profile");
 	});""")
-x = replace(x, "\t\tonexpired={renewMedia}", "\t\tonexpired={renewMedia}\n\t\tcacheOwner={persistentOwner(original)}")
+x = replace(x, "\t\tonexpired={renewMedia}", """		onexpired={renewMedia}
+		cacheOwner={persistentOwner(original)}
+		onAlbumOpen={() => {
+			if (original && !album.isOurAlbum)
+				rememberShares([original], conversationState().profile?.name || "Profile", Date.now());
+		}}""")
 p.write_text(x)
 changed.append(p)
 
@@ -452,13 +457,18 @@ def patch_album(path, *edits):
 patch_album("src/lib/model/messaging/albums.ts",
     ("import { knownValueOrNull }", "import { knownValueOr }"),
     ("expirationType: knownValueOrNull({\n\t\tvalue: albumExpirationTypeSchema,",
-     """expirationType: knownValueOr({
+     """expirationType: z.preprocess((raw) => {
+		if (typeof raw !== "number") return raw;
+		return Object.entries(AlbumExpiration).find(([, code]) => code === raw)?.[0] ?? raw;
+	}, knownValueOr({
 		value: albumExpirationTypeSchema.or(z.literal("UNKNOWN")).nullable(),
-		fallback: "UNKNOWN","""))
+		fallback: "UNKNOWN","""),
+    ('label: "album expirationType",\n\t}).optional(),', 'label: "album expirationType",\n\t})).optional(),'))
 
 patch_album("src/lib/components/album/AlbumPreview.svelte",
-    ("\t\tonexpired,\n", "\t\tonexpired,\n\t\tcacheOwner,\n"),
-    ("onexpired?: () => Promise<void>;", "onexpired?: () => Promise<void>;\n\t\tcacheOwner?: number;"),
+    ("\t\tonexpired,\n", "\t\tonexpired,\n\t\tcacheOwner,\n\t\tonAlbumOpen,\n"),
+    ("onexpired?: () => Promise<void>;", "onexpired?: () => Promise<void>;\n\t\tcacheOwner?: number;\n\t\tonAlbumOpen?: () => void;"),
+    ('preview = { status: "loading" };', 'onAlbumOpen?.();\n\t\tpreview = { status: "loading" };'),
     ("openAlbumLightbox({\n\t\t\talbumId,", "openAlbumLightbox({\n\t\t\talbumId,\n\t\t\tcacheOwner,"),
     ("loadAlbumSlides(albumId)", """const loading = cacheOwner === undefined
 			? loadAlbumSlides(albumId)
@@ -473,7 +483,21 @@ patch_album("src/lib/components/album/album-lightbox.ts",
     ("items: LightboxItem[];", "items: LightboxItem[];\n\tcacheOwner?: number;"),
     ("return await loadAlbumSlides(albumId);", "return await loadAlbumSlides(albumId, cacheOwner);"),
     ('import { mount } from "svelte";', '''import { mount } from "svelte";
-import { albumMediaUrl } from "#lib/chat/album-cache.ts";'''),
+import { albumMediaUrl, confirmPhoto, reportAlbumItems } from "#lib/chat/album-cache.ts";'''),
+    ('const forgottenMeanwhile =', '''if (cacheOwner !== undefined && isAccountEpochCurrent(epoch))
+		reportAlbumItems(albumId, album, slides, cacheOwner);
+	const forgottenMeanwhile ='''),
+    ('lightbox.on("loadError", ({ content }) => {', '''if (cacheOwner !== undefined) {
+				const epoch = accountEpoch();
+				lightbox.on("loadComplete", ({ content, isError }) => {
+					const slide = slides[content.index];
+					const src = items[content.index]?.src;
+					if (isError || !src || !slide || isVideoContent(slide.contentType)
+						|| !isAccountEpochCurrent(epoch) || signal.aborted) return;
+					void confirmPhoto(albumId, src);
+				});
+			}
+			lightbox.on("loadError", ({ content }) => {'''),
     ("function loadAlbumSlides(albumId: number)", "function loadAlbumSlides(albumId: number, cacheOwner?: number)"),
     ("const cached = slidesByAlbum.get(albumId);",
      "const cached = cacheOwner === undefined ? slidesByAlbum.get(albumId) : undefined;"),
@@ -500,6 +524,17 @@ pub async fn saved_album_items(app: AppHandle) -> Result<serde_json::Value, ()> 
 	serde_json::to_value(items).map_err(|_| ())
 }
 
+#[cfg(target_os = "ios")]
+#[tauri::command]
+pub async fn confirm_album_photo(app: AppHandle, src: String) -> Result<(), &'static str> {
+	if cfg!(demo) || !src.starts_with("ogmedia://localhost/") {
+		return Err("tag");
+	}
+	let target = decode_target(target_path_of(&src).ok_or("tag")?).ok_or("tag")?;
+	let (_, query) = src.split_once('?').ok_or("tag")?;
+	album::confirm_photo(&app, &target, query).await
+}
+
 #[tauri::command]
 pub async fn media_failure('''),
     ("mod stream;", "mod stream;\n#[cfg(target_os = \"ios\")]\npub(crate) use stream::album;"),
@@ -522,7 +557,9 @@ pub async fn media_failure('''),
 patch_album("src-tauri/src/lib.rs",
     ("            media::media_failure,", '''            media::media_failure,
             #[cfg(target_os = "ios")]
-            media::saved_album_items,'''),
+            media::saved_album_items,
+            #[cfg(target_os = "ios")]
+            media::confirm_album_photo,'''),
     ("storage::init_install_key(app.path().app_local_data_dir()?);",
      '''storage::init_install_key(app.path().app_local_data_dir()?);
             #[cfg(target_os = "ios")]

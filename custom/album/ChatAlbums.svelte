@@ -11,7 +11,7 @@
 		openedAlbums,
 		clearOpenedAlbums,
 	} from "#lib/chat/opened-albums.ts";
-	let { query }: { query: string } = $props();
+	let { query, result }: { query: string; result: string } = $props();
 	type Chat = { id: string; name: string; cursor?: string; done: boolean };
 	let entries = $state(openedAlbums());
 	let chats = $state<Chat[]>([]);
@@ -176,6 +176,16 @@
 		>
 			<div class="min-w-0 flex-1">
 				<div class="truncate font-semibold">{entry.sender}</div>
+				{#if entry.openedAt}
+					<div class="text-xs text-muted-foreground">
+						{entry === entries[0] ? "Last opened" : "Opened"} · {new Date(
+							entry.openedAt,
+						).toLocaleString()}
+					</div>
+					{#if entry === entries[0] && result}
+						<p class="mt-1 text-sm" role="status">{result}</p>
+					{/if}
+				{/if}
 				<div class="text-xs text-muted-foreground">
 					{entry.kind === "once"
 						? "View once"
