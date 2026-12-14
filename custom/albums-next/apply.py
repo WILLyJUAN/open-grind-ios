@@ -41,7 +41,7 @@ patch("src/lib/components/album/album.ts",
 patch("src/lib/chat/album-cache.ts",
       ('(?:photo|image|jpe?g|png|webp)$', '(?:photo|image|jpe?g|png|webp|video|mp4|mov)$'),
       ('export function persistentOwner(', 'export function albumCandidateOwner('),
-      ('\t\towner <= 0 ||\n\t\t!body.isViewable ||', '\t\towner <= 0 ||'),
+      ('\t\towner <= 0 ||\n\t\t!body.isViewable ||', '\t\towner <= 0 || // Fresh viewability is verified separately.'),
       ('export function albumMediaUrl(', """// History is just a candidate. The current verified grant must still be viewable.
 export function persistentOwner(message?: ApiResponseMessage): number | undefined {
 	if (message?.type !== "Album" || !message.body.isViewable) return;
@@ -108,6 +108,12 @@ patch("src-tauri/src/lib.rs",
       ('            media::confirm_album_photo,', '''            media::confirm_album_photo,
             #[cfg(target_os = "ios")]
             media::cache_album_block,'''))
+
+cache = files[ROOT / "src/lib/chat/album-cache.ts"]
+candidate = cache.split("export function albumCandidateOwner(", 1)[1].split("export function persistentOwner(", 1)[0]
+verified = cache.split("export function persistentOwner(", 1)[1].split("export function albumMediaUrl(", 1)[0]
+if "body.isViewable" in candidate or "!message.body.isViewable" not in verified:
+    raise RuntimeError("Incorrect generated album access split")
 
 for p, code in files.items():
     if not p.exists() or read(p) != code:
