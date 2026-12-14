@@ -2,6 +2,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { albumCards, openVerified, replyToAlbum, syncAll } from "#lib/chat/album-library.ts";
 import { allowedMedia, saveAlbum, verifyShare } from "#lib/chat/album-sync.ts";
+import { apiResponseMessageSchema } from "#lib/model/messaging/messages.ts";
 import { clearOpenedAlbums, openedAlbums, type OpenedAlbum } from "#lib/chat/opened-albums.ts";
 
 const env = vi.hoisted(() => ({
@@ -106,7 +107,7 @@ describe("verified gallery", () => {
 		const profile = { profileId: 7, name: "Synthetic" };
 		env.batch.mockResolvedValueOnce({ profile, messages: [{ ...msg, type: "Text", body: { text: "private-synthetic" }, messageId: "next" }] })
 			.mockResolvedValue({ profile, messages: [msg] });
-		expect(await syncAll(yes, vi.fn())).toEqual({ chats: 1, albums: 1, saved: 2, failed: 0, skipped: 0 });
+		expect(await syncAll(yes, vi.fn())).toEqual({ chats: 1, seenShares: 1, unknownShares: 0, albums: 1, saved: 2, failed: 0, skipped: 0 });
 		expect(env.batch).toHaveBeenCalledTimes(3);
 		expect(env.inbox).toHaveBeenCalledTimes(2);
 		expect(openedAlbums()).toHaveLength(1);
@@ -136,4 +137,26 @@ it("does not let a restricted or rejected share suppress a different valid grant
 	expect(result.saved).toBe(2);
 	expect(result.skipped).toBe(2);
 	expect(env.album).toHaveBeenCalledOnce();
+});
+
+it.each([undefined, ""])("finds and saves ordinary photos when the API omits preview hints (%s)", async (coverUrl) => {
+	const parsed = apiResponseMessageSchema.parse({ ...msg, body: { ...msg.body, coverUrl, expirationType: 0 } });
+	expect(parsed.type).toBe("Album");
+	env.inbox.mockResolvedValue({ entries: [{ data: { conversationId: ref.conversationId, name: "Synthetic" } }], nextPage: null });
+	env.batch.mockResolvedValueOnce({ profile: { profileId: 7 }, messages: [parsed] }).mockResolvedValue({ profile: { profileId: 7 }, messages: [] });
+	env.one.mockResolvedValue({ message: parsed });
+	expect(await syncAll(yes, vi.fn())).toMatchObject({ chats: 1, albums: 1, saved: 2, failed: 0 });
+});
+
+it.each([
+	{ isViewable: undefined },
+	{ isViewable: false },
+	{ expiresAt: 1893456000000 },
+	{ expirationType: "ONCE" },
+	{ ownerProfileId: 99 },
+])("does not grant a share from tolerant preview decoding: %j", async (change) => {
+	const parsed = apiResponseMessageSchema.parse({ ...msg, body: { ...msg.body, ...change } });
+	env.one.mockResolvedValue({ message: parsed });
+	expect(await openVerified(ref, yes)).toBeUndefined();
+	expect(env.invoke).not.toHaveBeenCalled();
 });

@@ -124,7 +124,12 @@
 		notice = "";
 		const valid = () => !job.signal.aborted && active();
 		try {
-			progress = await syncAll(valid, (value) => { if (valid()) progress = value; });
+			progress = await syncAll(valid, (value) => {
+				if (!valid()) return;
+				const discovered = value.albums !== progress?.albums;
+				progress = value;
+				if (discovered) cards = albumCards(openedAlbums());
+			});
 			if (active() && sync === job) notice = job.signal.aborted ? "Sync stopped." : "Sync finished.";
 		} catch {
 			if (active() && sync === job) notice = "Sync paused. Check your connection or try again later.";
@@ -213,13 +218,15 @@
 			{#if syncing || progress}
 				<p class="text-sm text-muted-foreground" role="status">
 					{syncing ? "Syncing… " : ""}{progress?.chats ?? 0} chats · {progress?.albums ?? 0} albums · {progress?.saved ?? 0} files saved
+					{#if progress?.seenShares} · {progress.seenShares} share messages{/if}
+					{#if progress?.unknownShares} · {progress.unknownShares} unrecognized{/if}
 					{#if progress?.skipped} · {progress.skipped} skipped{/if}
 					{#if progress?.failed} · {progress.failed} failed{/if}
 				</p>
 			{/if}
 			{#if notice}<p role="status" class="text-sm">{notice}</p>{/if}
 			{#if result}<p role="status" class="text-sm text-muted-foreground">{result}</p>{/if}
-			{#if loading}
+			{#if loading || (syncing && !shown.length)}
 				<p role="status" class="py-10 text-center text-sm text-muted-foreground">Checking albums…</p>
 			{:else if !shown.length}
 				<div class="mx-auto flex max-w-xs flex-col items-center gap-3 py-12 text-center">

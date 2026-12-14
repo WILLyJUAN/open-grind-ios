@@ -582,3 +582,6 @@ subprocess.run([sys.executable, str(HERE / "views-next" / "apply.py"), str(ROOT)
 subprocess.run([sys.executable, str(HERE / "nav" / "apply.py"), str(ROOT)], check=True)
 
 subprocess.run([sys.executable, str(HERE / "albums-next" / "apply.py"), str(ROOT), "--stage"], check=True)
+
+subprocess.run([sys.executable, str(HERE / "chat" / "apply_history_anchor.py"), str(ROOT), "--stage"], check=True)
+subprocess.run([sys.executable, str(HERE / "albums-next" / "apply_message_discovery.py"), str(ROOT), "--stage"], check=True)

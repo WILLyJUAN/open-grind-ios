@@ -58,7 +58,7 @@ export async function replyToAlbum(ref: ShareRef, slide: AlbumSlide, text: strin
 	return true;
 }
 
-export type Progress = { chats: number; albums: number; saved: number; failed: number; skipped: number };
+export type Progress = { chats: number; seenShares: number; unknownShares: number; albums: number; saved: number; failed: number; skipped: number };
 const stopOn = (e: unknown) => e instanceof ApiError
 	&& (e.retryable || e.response?.status === 401 || e.kind === "RateLimited" || e.kind === "Recaptcha" || e.kind === "Banned");
 
@@ -69,11 +69,12 @@ export async function syncAll(current: () => boolean, report: (state: Progress) 
 	const me = signedInProfileIdSnapshot();
 	const valid = () => current() && !matureContentCovered() && isAccountEpochCurrent(epoch)
 		&& me !== null && signedInProfileIdSnapshot() === me;
-	const progress = { chats: 0, albums: 0, saved: 0, failed: 0, skipped: 0 };
+	const progress = { chats: 0, seenShares: 0, unknownShares: 0, albums: 0, saved: 0, failed: 0, skipped: 0 };
 	const update = () => { if (valid()) report({ ...progress }); };
 	const inbox = new Set<number>();
 	const chats = new Set<string>();
 	const albums = new Set<string>();
+	const seenShareIds = new Set<string>();
 	let page: number | null = 1;
 	while (page !== null && page > 0 && !inbox.has(page) && valid()) {
 		inbox.add(page);
@@ -94,6 +95,16 @@ export async function syncAll(current: () => boolean, report: (state: Progress) 
 					const peer = batch.profile.profileId;
 					const incoming = batch.messages.filter((msg) => msg.conversationId === id && msg.senderId === peer && peer !== me);
 					const shares = incoming.filter((msg) => msg.unsent || msg.type === "Album" || msg.type === "ExpiringAlbum" || msg.type === "ExpiringAlbumV2");
+					for (const msg of incoming) {
+						const unrecognized = msg.type === "Unknown" && "unrecognizedType" in msg && typeof msg.unrecognizedType === "string" && /^(Album|ExpiringAlbum(?:V2)?)$/.test(msg.unrecognizedType);
+						const recognized = !msg.unsent && (msg.type === "Album" || msg.type === "ExpiringAlbum" || msg.type === "ExpiringAlbumV2");
+						if (!recognized && !unrecognized) continue;
+						const identity = id + "/" + msg.messageId;
+						if (seenShareIds.has(identity)) continue;
+						seenShareIds.add(identity);
+						if (unrecognized) progress.unknownShares++;
+						else progress.seenShares++;
+					}
 					if (shares.length) rememberShares(shares, batch.profile.name || data.name || "Profile");
 					for (const msg of shares) {
 						if (!valid()) return progress;
