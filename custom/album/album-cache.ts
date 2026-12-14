@@ -8,28 +8,6 @@ import { currentPlatform } from "#lib/platform/os.ts";
 // Only an ordinary, indefinite incoming share can opt into persistence.
 // Ordinary shares may omit expirationType or send null. Unrecognized
 // restrictions are kept distinct by the message decoder.
-export function persistentOwner(
-	message?: ApiResponseMessage,
-): number | undefined {
-	if (!message || message.type !== "Album" || message.unsent) return;
-	const me = signedInProfileIdSnapshot();
-	const body = message.body;
-	const owner = body.ownerProfileId ?? message.senderId;
-	if (
-		me === null ||
-		message.senderId === me ||
-		owner === me ||
-		owner !== message.senderId ||
-		owner <= 0 ||
-		!body.isViewable ||
-		body.expiresAt !== null ||
-		body.viewableUntil != null ||
-		(body.expirationType != null && body.expirationType !== "INDEFINITE")
-	)
-		return;
-	return owner;
-}
-
 export function albumMediaUrl(
 	src: string,
 	album: AlbumContentResponse,
