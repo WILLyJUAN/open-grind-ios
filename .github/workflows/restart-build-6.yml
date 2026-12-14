@@ -1,0 +1,46 @@
+name: Restart queued custom build 6
+on:
+  push:
+    branches: [custom/nearby-grid]
+    paths: ['.github/workflows/restart-build-6.yml']
+permissions:
+  actions: write
+  contents: read
+jobs:
+  restart:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Cancel only queued custom build and dispatch replacement
+        shell: bash
+        run: |
+          set -euo pipefail
+          run_id=49137276056
+          expected=4c63225ec3b6cd4e9519bdca63514ec2480bb0c2
+          actual=$(gh api "repos/$GH_REPO/actions/runs/$run_id" --jq .head_sha)
+          branch=$(gh api "repos/$GH_REPO/actions/runs/$run_id" --jq .head_branch)
+          status=$(gh api "repos/$GH_REPO/actions/runs/$run_id" --jq .status)
+          test "$actual" = "$expected"
+          test "$branch" = "custom/nearby-grid"
+          if [ "$status" = queued ]; then
+            gh api --method POST "repos/$GH_REPO/actions/runs/$run_id/cancel"
+            for attempt in {1..20}; do
+              status=$(gh api "repos/$GH_REPO/actions/runs/$run_id" --jq .status)
+              [ "$status" = completed ] && break
+              sleep 3
+            done
+          fi
+          if [ "$status" != completed ]; then
+            echo "Original build is $status; not creating a duplicate."
+            exit 0
+          fi
+          conclusion=$(gh api "repos/$GH_REPO/actions/runs/$run_id" --jq .conclusion)
+          if [ "$conclusion" = success ]; then
+            echo "Original build succeeded; no restart needed."
+            exit 0
+          fi
+          gh workflow run build-ios.yml --ref custom/nearby-grid --repo "$GH_REPO"
+          echo "Replacement workflow dispatched."
