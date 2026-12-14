@@ -4,7 +4,7 @@ import { signedInProfileIdSnapshot } from "#lib/api/current-session.ts";
 import { getSingleMessage } from "#lib/api/messaging/messages.ts";
 import type { ApiResponseMessage } from "#lib/model/messaging/messages.ts";
 import { currentPlatform } from "#lib/platform/os.ts";
-import { persistentOwner } from "./album-cache.ts";
+import { albumCandidateOwner, persistentOwner } from "./album-cache.ts";
 import { rememberShares, type OpenedAlbum } from "./opened-albums.ts";
 
 export type ShareRef = Pick<OpenedAlbum, "conversationId" | "messageId" | "albumId"> & { owner: number };
@@ -12,8 +12,8 @@ type MediaRef = { url: string; contentId: number };
 type Status = { eligible: number; saved: number; failed: number };
 export const hasAlbumDisk = () => !__DEMO__ && currentPlatform() === "ios";
 export const albumKey = (ref: ShareRef) => ref.owner + "/" + ref.albumId;
-export function reference(message: ApiResponseMessage | undefined): ShareRef | undefined {
-	const owner = persistentOwner(message);
+export function reference(message: ApiResponseMessage | undefined, fromHistory = false): ShareRef | undefined {
+	const owner = fromHistory ? albumCandidateOwner(message) : persistentOwner(message);
 	if (owner === undefined || message?.type !== "Album") return;
 	const { conversationId, messageId } = message;
 	return { owner, conversationId, messageId, albumId: message.body.albumId };

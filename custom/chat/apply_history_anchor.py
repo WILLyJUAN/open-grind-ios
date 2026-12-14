@@ -68,9 +68,8 @@ edit("messages/ConversationMessages.svelte", [
 		const preserve = async (apply: () => void) => {
 			// Never write scrollTop while the reader is dragging or iOS is still
 			// coasting. Keep the fetch locked while the page waits to be applied.
-			const deadline = performance.now() + 650;
-			while (mounted && !document.hidden && performance.now() < deadline
-				&& (touching || performance.now() - lastUserScroll < 100)) {
+			while (mounted && !document.hidden
+				&& (touching || performance.now() - lastUserScroll < 160)) {
 				await new Promise<void>((resolve) => setTimeout(resolve, 32));
 			}
 			if (!mounted || container !== scroller || conversationState !== state) { apply(); return; }
@@ -91,11 +90,16 @@ edit("messages/ConversationMessages.svelte", [
 		scroller.addEventListener("touchstart", noteTouchStart, { passive: true });
 		scroller.addEventListener("touchend", noteTouchEnd, { passive: true });
 		scroller.addEventListener("touchcancel", noteTouchEnd, { passive: true });
+		const resetTouch = () => { touching = false; };
+		window.addEventListener("blur", resetTouch);
+		document.addEventListener("visibilitychange", resetTouch);
 		return () => {
 			mounted = false;
 			scroller.removeEventListener("touchstart", noteTouchStart);
 			scroller.removeEventListener("touchend", noteTouchEnd);
 			scroller.removeEventListener("touchcancel", noteTouchEnd);
+			window.removeEventListener("blur", resetTouch);
+			document.removeEventListener("visibilitychange", resetTouch);
 			stop?.();
 			if (state.historyCommit === preserve) state.historyCommit = undefined;
 		};

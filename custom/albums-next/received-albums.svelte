@@ -223,6 +223,19 @@
 					{#if progress?.skipped} · {progress.skipped} skipped{/if}
 					{#if progress?.failed} · {progress.failed} failed{/if}
 				</p>
+				{#if progress?.issues}
+					<p class="text-xs text-muted-foreground" aria-label="Sync details">
+						{#if progress.issues.history} · {progress.issues.history} chat history errors{/if}
+						{#if progress.issues.singleView} · {progress.issues.singleView} view-once{/if}
+						{#if progress.issues.timed} · {progress.issues.timed} have a time limit{/if}
+						{#if progress.issues.unknownDuration} · {progress.issues.unknownDuration} duration could not be verified{/if}
+						{#if progress.issues.locked} · {progress.issues.locked} locked or revoked{/if}
+						{#if progress.issues.owner} · {progress.issues.owner} sender could not be verified{/if}
+						{#if progress.issues.verify} · {progress.issues.verify} could not confirm share access{/if}
+						{#if progress.issues.media} · {progress.issues.media} no eligible media or album load error{/if}
+						{#if progress.issues.write} · {progress.issues.write} download or storage failures{/if}
+					</p>
+				{/if}
 			{/if}
 			{#if notice}<p role="status" class="text-sm">{notice}</p>{/if}
 			{#if result}<p role="status" class="text-sm text-muted-foreground">{result}</p>{/if}

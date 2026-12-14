@@ -160,3 +160,61 @@ it.each([
 	expect(await openVerified(ref, yes)).toBeUndefined();
 	expect(env.invoke).not.toHaveBeenCalled();
 });
+
+it("reports whether sync stopped at history, access, eligible files, or storage without exposing URLs", async () => {
+	const profiles = [{ conversationId: "42:broken" }, { conversationId: ref.conversationId }];
+	env.inbox.mockResolvedValue({ entries: profiles.map((data) => ({ data })), nextPage: null });
+	const profile = { profileId: 7, name: "Synthetic" };
+	const first = { ...msg, messageId: "verify" };
+	const second = { ...msg, messageId: "media" };
+	env.batch.mockRejectedValueOnce(new Error("private-error-details"))
+		.mockResolvedValueOnce({ profile, messages: [first, second, msg] })
+		.mockResolvedValue({ profile, messages: [] });
+	env.one.mockResolvedValueOnce({ message: { ...first, unsent: true } })
+		.mockResolvedValueOnce({ message: second })
+		.mockResolvedValue({ message: msg });
+	env.album.mockResolvedValueOnce({ ...album, content: [] }).mockResolvedValue(album);
+	env.invoke.mockRejectedValue("private-storage-details");
+	const result = await syncAll(yes, vi.fn());
+	expect(result).toMatchObject({
+		chats: 2, saved: 0, skipped: 2, failed: 3,
+		issues: { history: 1, verify: 1, media: 1, write: 2 },
+	});
+	expect(JSON.stringify(result)).not.toContain("private");
+});
+
+it("explains the zero-eligible result without attempting to download a restricted album", async () => {
+	env.inbox.mockResolvedValue({ entries: [{ data: { conversationId: ref.conversationId } }], nextPage: null });
+	const profile = { profileId: 7, name: "Synthetic" };
+	const make = (type: string, body: Partial<typeof msg.body>, id: number) => apiResponseMessageSchema.parse({
+		...msg, type, messageId: String(id), body: { ...msg.body, ...body, albumId: id },
+	});
+	env.batch.mockResolvedValueOnce({ profile, messages: [
+		make("Album", { expirationType: "ONCE" }, 1),
+		make("ExpiringAlbumV2", { expirationType: "ONE_HOUR" }, 2),
+		make("ExpiringAlbum", { expirationType: "INDEFINITE" }, 3),
+		make("Album", { isViewable: false }, 4),
+		make("Album", { ownerProfileId: 99 }, 5),
+	] }).mockResolvedValue({ profile, messages: [] });
+	expect(await syncAll(yes, vi.fn())).toMatchObject({
+		chats: 1, seenShares: 5, albums: 1, saved: 0, skipped: 5,
+		issues: { singleView: 1, timed: 1, unknownDuration: 1, verify: 1, owner: 1 },
+	});
+	expect(env.one).toHaveBeenCalledOnce();
+	expect(env.invoke).not.toHaveBeenCalled();
+});
+
+it.each([true, false])("checks fresh album access when chat history marks an ordinary share unavailable (%s)", async (liveAccess) => {
+	env.inbox.mockResolvedValue({ entries: [{ data: { conversationId: ref.conversationId } }], nextPage: null });
+	const stale = { ...msg, body: { ...msg.body, isViewable: false } };
+	env.batch.mockResolvedValueOnce({ profile: { profileId: 7 }, messages: [stale] })
+		.mockResolvedValue({ profile: { profileId: 7 }, messages: [] });
+	env.one.mockResolvedValue({ message: liveAccess ? msg : stale });
+	const result = await syncAll(yes, vi.fn());
+	expect(result.saved).toBe(liveAccess ? 2 : 0);
+	expect(result.skipped).toBe(liveAccess ? 0 : 1);
+	if (!liveAccess) {
+		expect(env.album).not.toHaveBeenCalled();
+		expect(env.invoke).not.toHaveBeenCalled();
+	}
+});

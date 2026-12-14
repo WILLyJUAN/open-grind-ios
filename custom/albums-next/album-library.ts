@@ -5,7 +5,7 @@ import { getConversations } from "#lib/api/messaging/conversations.ts";
 import { getConversationMessages, sendMessage } from "#lib/api/messaging/messages.ts";
 import { albumReplyTarget, loadAlbumSlides, type AlbumSlide } from "#lib/components/album/album-lightbox.ts";
 import { matureContentCovered } from "#lib/components/mature-content/mature-content.ts";
-import { draftFromAlbumContent } from "#lib/model/messaging/messages.ts";
+import { draftFromAlbumContent, type ApiResponseMessage } from "#lib/model/messaging/messages.ts";
 import { albumKey, allowedMedia, hasAlbumDisk, reference, saveAlbum, verifyShare, type ShareRef } from "./album-sync.ts";
 import { rememberShares, type OpenedAlbum } from "./opened-albums.ts";
 
@@ -58,7 +58,21 @@ export async function replyToAlbum(ref: ShareRef, slide: AlbumSlide, text: strin
 	return true;
 }
 
-export type Progress = { chats: number; seenShares: number; unknownShares: number; albums: number; saved: number; failed: number; skipped: number };
+type Exclusion = "singleView" | "timed" | "unknownDuration" | "locked" | "owner";
+type SyncIssue = "history" | "unrecognized" | Exclusion | "verify" | "media" | "write";
+
+// Explain the original eligibility decision, without changing it or storing
+// profile IDs, dates, album IDs, message content, or signed links.
+function explainExclusion(msg: Extract<ApiResponseMessage, { type: "Album" | "ExpiringAlbum" | "ExpiringAlbumV2" }>): Exclusion {
+	const b = msg.body;
+	if (b.expirationType === "ONCE") return "singleView";
+	if (b.expirationType === "UNKNOWN") return "unknownDuration";
+	if (b.expiresAt !== null || b.viewableUntil != null || (b.expirationType != null && b.expirationType !== "INDEFINITE")) return "timed";
+	if (msg.type !== "Album") return "unknownDuration";
+	if (!b.isViewable || msg.unsent) return "locked";
+	return "owner";
+}
+export type Progress = { issues?: Partial<Record<SyncIssue, number>>; chats: number; seenShares: number; unknownShares: number; albums: number; saved: number; failed: number; skipped: number };
 const stopOn = (e: unknown) => e instanceof ApiError
 	&& (e.retryable || e.response?.status === 401 || e.kind === "RateLimited" || e.kind === "Recaptcha" || e.kind === "Banned");
 
@@ -69,7 +83,11 @@ export async function syncAll(current: () => boolean, report: (state: Progress) 
 	const me = signedInProfileIdSnapshot();
 	const valid = () => current() && !matureContentCovered() && isAccountEpochCurrent(epoch)
 		&& me !== null && signedInProfileIdSnapshot() === me;
-	const progress = { chats: 0, seenShares: 0, unknownShares: 0, albums: 0, saved: 0, failed: 0, skipped: 0 };
+	const progress: Progress = { chats: 0, seenShares: 0, unknownShares: 0, albums: 0, saved: 0, failed: 0, skipped: 0 };
+	const issue = (kind: SyncIssue, count = 1) => {
+		if (!count) return;
+		progress.issues = { ...progress.issues, [kind]: (progress.issues?.[kind] ?? 0) + count };
+	};
 	const update = () => { if (valid()) report({ ...progress }); };
 	const inbox = new Set<number>();
 	const chats = new Set<string>();
@@ -102,7 +120,7 @@ export async function syncAll(current: () => boolean, report: (state: Progress) 
 						const identity = id + "/" + msg.messageId;
 						if (seenShareIds.has(identity)) continue;
 						seenShareIds.add(identity);
-						if (unrecognized) progress.unknownShares++;
+						if (unrecognized) { progress.unknownShares++; issue("unrecognized"); }
 						else progress.seenShares++;
 					}
 					if (shares.length) rememberShares(shares, batch.profile.name || data.name || "Profile");
@@ -111,21 +129,29 @@ export async function syncAll(current: () => boolean, report: (state: Progress) 
 						if (msg.type !== "Album" && msg.type !== "ExpiringAlbum" && msg.type !== "ExpiringAlbumV2") continue;
 						const key = peer + "/" + msg.body.albumId;
 						if (albums.has(key)) continue;
-						const ref = reference(msg);
-						if (!ref || ref.owner !== peer) { progress.skipped++; continue; }
+						const ref = reference(msg, true);
+						if (!ref || ref.owner !== peer) { progress.skipped++; issue(explainExclusion(msg)); continue; }
 						progress.albums++;
 						update();
+						let phase: SyncIssue = "verify";
 						try {
-							const checked = await openVerified(ref, valid);
+							const checked = await verifyShare(ref, valid);
 							if (!valid()) return progress;
-							if (!checked) { progress.skipped++; continue; }
+							if (!checked) { progress.skipped++; issue("verify"); continue; }
+							phase = "media";
+							const slides = allowedMedia(await loadAlbumSlides(ref.albumId, ref.owner), ref);
+							if (!valid()) return progress;
+							if (!slides.length) { progress.skipped++; issue("media"); continue; }
+							phase = "write";
 							albums.add(key);
-							const result = await saveAlbum(ref, checked.slides, valid);
+							const result = await saveAlbum(ref, slides, valid);
 							progress.saved += result.saved;
 							progress.failed += result.failed;
+							issue("write", result.failed);
 						} catch (error) {
 							if (stopOn(error)) throw error;
 							progress.failed++;
+							issue(phase);
 						}
 						update();
 					}
@@ -136,6 +162,7 @@ export async function syncAll(current: () => boolean, report: (state: Progress) 
 			} catch (error) {
 				if (stopOn(error)) throw error;
 				progress.failed++;
+				issue("history");
 			}
 			progress.chats++;
 			update();

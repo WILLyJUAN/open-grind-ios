@@ -39,7 +39,16 @@ patch("src/lib/components/album/album.ts",
       ('return mediaFileKindOf(contentType) === "video";',
        'return /^(video|mp4|mov)$/i.test(contentType) || mediaFileKindOf(contentType.toLowerCase()) === "video";'))
 patch("src/lib/chat/album-cache.ts",
-      ('(?:photo|image|jpe?g|png|webp)$', '(?:photo|image|jpe?g|png|webp|video|mp4|mov)$'))
+      ('(?:photo|image|jpe?g|png|webp)$', '(?:photo|image|jpe?g|png|webp|video|mp4|mov)$'),
+      ('export function persistentOwner(', 'export function albumCandidateOwner('),
+      ('\t\towner <= 0 ||\n\t\t!body.isViewable ||', '\t\towner <= 0 ||'),
+      ('export function albumMediaUrl(', """// History is just a candidate. The current verified grant must still be viewable.
+export function persistentOwner(message?: ApiResponseMessage): number | undefined {
+	if (message?.type !== "Album" || !message.body.isViewable) return;
+	return albumCandidateOwner(message);
+}
+
+export function albumMediaUrl("""))
 patch("src/lib/components/album/album-lightbox.ts",
       ('const album = await getAlbumContent(albumId);', '''const album = await getAlbumContent(albumId);
 	if (cacheOwner !== undefined && (
