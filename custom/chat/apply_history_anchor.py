@@ -102,12 +102,6 @@ edit("messages/ConversationMessages.svelte", [
 	});
 
 	let scrollDone = false;'''),
-    ('''onscroll={onContainerScroll}
-		onscrollend={onContainerScrollEnd}''', '''onscroll={onContainerScroll}
-		onscrollend={onContainerScrollEnd}
-
-
-		'''),
     ("<ConversationPaginationSentinel {container} />", "<ConversationPaginationSentinel />"),
 ])
 sentinel = dest / "messages/ConversationPaginationSentinel.svelte"
