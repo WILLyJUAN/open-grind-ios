@@ -40,6 +40,25 @@ def apply(root: Path, *, stage: bool = True, check: bool = False) -> None:
 \t\t\t<LocationChange wide />
 \t\t</div>''')
 
+    edit(top, 'import CommandCenterTrigger from', '''import ClockCounterClockwiseIcon from "phosphor-svelte/lib/ClockCounterClockwiseIcon";
+	import { onMount } from "svelte";
+	import { signedInProfileIdSnapshot } from "#lib/api/current-session.ts";
+	import { getViewsState } from "../../interest/views/views-state.svelte";
+	import CommandCenterTrigger from''')
+    edit(top, 'let openFilters = $state', '''onMount(() => {
+		const account = signedInProfileIdSnapshot();
+		if (account !== null) getViewsState(account).load();
+	});
+	let openFilters = $state''')
+    edit(top, '''<div class="px-2">
+			<LocationChange wide />
+		</div>''', '''<div class="flex items-center gap-2 px-2">
+			<div class="min-w-0 flex-1"><LocationChange wide /></div>
+			<a class="relative flex size-9 shrink-0 items-center justify-center rounded-full bg-secondary before:absolute before:-inset-1" href="/visitor-history" aria-label="Visitor history" title="Visitor history">
+				<ClockCounterClockwiseIcon size={21} />
+			</a>
+		</div>''')
+
     # A 36px row + 4px row gap disappeared. Preserve the safe-area offset
     # and the same grid gap for both normal layout and keyboard scrolling.
     grid = browse / "+page.svelte"

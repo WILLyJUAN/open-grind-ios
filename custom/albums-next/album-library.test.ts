@@ -89,7 +89,13 @@ describe("verified gallery", () => {
 			["cache_album_block", 0], ["cache_album_block", 0], ["cache_album_block", 2097152],
 		]);
 		expect(allowedMedia(files, { ...ref, owner: 99 })).toEqual([]);
-		expect(allowedMedia([{ ...files[0]!, url: files[0]!.url + "&retry=1" }], ref)).toEqual([]);
+		const retried = { ...files[0]!, url: files[0]!.url + "&retry=1" };
+		expect(allowedMedia([retried], ref)).toHaveLength(1);
+		for (const extra of ["&retry=x", "&album=42.7.8.5", "&unknown=x", "&retry=1&retry=2"]) {
+			expect(allowedMedia([{ ...retried, url: files[0]!.url + extra }], ref)).toEqual([]);
+		}
+		await saveAlbum(ref, [retried], yes);
+		expect(env.invoke).toHaveBeenLastCalledWith("cache_album_block", {src: files[0]!.url, offset: 0});
 		expect(JSON.stringify(localStorage)).not.toContain("not-persisted");
 		expect(JSON.stringify(localStorage)).not.toContain("ogmedia");
 	});

@@ -88,7 +88,7 @@ def preview(s):
     return swap(s, '\t\t\tcacheOwner,\n', '\t\t\tsaveRef: cacheShare && hasAlbumDisk() ? cacheShare : undefined,\n')
 
 def lightbox(s):
-    s = swap(s, 'albumMediaUrl, confirmPhoto, reportAlbumItems', 'albumMediaUrl, reportAlbumItems')
+    s = swap(s, 'albumMediaUrl, confirmPhoto, reportAlbumItems', 'albumMediaUrl, reportAlbumItems, trackAlbumSave')
     s = swap(s, 'import { mount } from "svelte";', '''import { mount } from "svelte";
 import { allowedMedia, checkShare, saveAlbum, type ShareRef } from "#lib/chat/album-sync.ts";
 import { matureContentCovered } from "#lib/components/mature-content/mature-content.ts";''')
@@ -137,8 +137,8 @@ export async function saveFromViewer(ref: ShareRef, active: () => boolean): Prom
 				let closed = false;
 				lightbox.on("close", () => { closed = true; });
 				lightbox.on("destroy", () => { closed = true; });
-				const active = () => !closed && !signal.aborted && !document.hidden
-					&& !matureContentCovered() && isAccountEpochCurrent(epoch);
+				const canSave = () => !document.hidden && !matureContentCovered() && isAccountEpochCurrent(epoch);
+				const active = () => !closed && !signal.aborted && canSave();
 				lightbox.on("uiRegister", () => lightbox.pswp?.ui?.registerElement({
 					name: "save-album",
 					order: 10,
@@ -160,7 +160,7 @@ export async function saveFromViewer(ref: ShareRef, active: () => boolean): Prom
 							button.textContent = "Saving…";
 							status.hidden = false;
 							status.textContent = "Checking current album access…";
-							void saveFromViewer(saveRef, active).then((message) => {
+							void trackAlbumSave(saveRef.albumId, saveFromViewer(saveRef, canSave)).then((message) => {
 								if (closed || signal.aborted) return;
 								status.textContent = message;
 								status.hidden = !message;

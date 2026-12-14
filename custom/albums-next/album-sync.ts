@@ -51,7 +51,8 @@ export function allowedMedia<T extends MediaRef>(slides: T[], ref: ShareRef): T[
 	if (me === null || !hasAlbumDisk()) return [];
 	return slides.filter(({ url, contentId }) => {
 		if (![me, ref.owner, ref.albumId, contentId].every((n) => Number.isSafeInteger(n) && n > 0) || me === ref.owner) return false;
-		const [path, tag, rest] = url.split("?");
+		// WebKit retries carry a local counter. Never forward it to the CDN.
+		const [path, tag, rest] = url.replace(/&retry=[0-9]+$/, "").split("?");
 		return !!path && /^ogmedia:\/\/localhost\/[iv][a-zA-Z0-9_-]+$/.test(path)
 			&& rest === undefined && tag === "album=" + [me, ref.owner, ref.albumId, contentId].join(".");
 	});
@@ -84,7 +85,8 @@ export function saveAlbum(
 		} catch {
 			return { ...count, failed: count.eligible };
 		}
-		for (const { url } of files) {
+		for (const file of files) {
+			const url = file.url.replace(/&retry=[0-9]+$/, "");
 			if (!valid()) break;
 			try {
 				let offset = 0;

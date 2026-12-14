@@ -87,6 +87,19 @@ edit("OpenedVisitorHistory.svelte",
      ('Open a visible visitor profile in Recent to add it here.',
       'Visible visitors will appear here automatically when Views updates.'))
 
+# One history page with a shortcut on the main grid. Reuse the same
+# account-scoped list so a visible visit is recorded without a profile click.
+grid = views / "ViewsGrid.svelte"
+code = changes[grid]
+start = code.index('<div class="flex gap-1 rounded-lg bg-secondary p-1" aria-label="Views mode">')
+end = code.index('{:else if views.loading}', start)
+code = code[:start] + '''<a class="flex min-h-11 items-center justify-between rounded-xl bg-secondary px-4 text-sm font-medium" href="/visitor-history">Visitor history <span aria-hidden="true">›</span></a>
+			{#if views.loading}''' + code[end + len('{:else if views.loading}'):]
+changes[grid] = code.replace('\timport OpenedVisitorHistory from "./OpenedVisitorHistory.svelte";\n', '').replace('\tlet historyShowing = $state(false);\n', '')
+page = root / 'src/routes/(protected)/visitor-history/+page.svelte'
+page.parent.mkdir(parents=True, exist_ok=True)
+changes[page] = (HERE / 'history-page.svelte').read_text(encoding='utf-8')
+
 for filename in ["opened-visitor-history.ts", "visitor-history.test.ts"]:
     changes[views / filename] = (HERE / filename).read_text(encoding="utf-8")
 

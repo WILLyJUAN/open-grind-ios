@@ -151,7 +151,35 @@ impl<R: Runtime> Asset<R> {
 			.await
 			.ok()?;
 		let mime = if video {
-			fetched.content_type?
+			let header = fetched
+				.content_type
+				.as_deref()
+				.unwrap_or_default()
+				.split(';')
+				.next()?
+				.trim()
+				.to_ascii_lowercase();
+			if header.starts_with("video/") {
+				header
+			} else if header.is_empty()
+				|| matches!(
+					header.as_str(),
+					"application/octet-stream"
+						| "application/mp4"
+						| "binary/octet-stream"
+				) {
+				// Headerless ranges after byte zero have no file signature. Only
+				// reuse the type of an already validated first block of this asset.
+				if offset == 0 {
+					video_type(&fetched.body)?.to_owned()
+				} else {
+					let first = block_id(&self.key, 0);
+					access(self.generation, move |d| d.video_mime(&first))
+						.await?
+				}
+			} else {
+				return None;
+			}
 		} else {
 			photo_type(fetched.content_type.as_deref(), &fetched.body)?
 		};
@@ -233,6 +261,18 @@ impl<R: Runtime> Chunks for Reader<R> {
 	}
 }
 
+fn video_type(bytes: &[u8]) -> Option<&'static str> {
+	if bytes.get(4..8) != Some(b"ftyp") {
+		return None;
+	}
+	match bytes.get(8..12)? {
+		b"qt  " => Some("video/quicktime"),
+		b"mp41" | b"mp42" | b"isom" | b"iso2" | b"iso5" | b"iso6" | b"avc1"
+		| b"M4V " => Some("video/mp4"),
+		_ => None,
+	}
+}
+
 fn photo_type(header: Option<&str>, body: &[u8]) -> Option<String> {
 	let mime = header
 		.unwrap_or_default()
@@ -248,6 +288,12 @@ fn photo_type(header: Option<&str>, body: &[u8]) -> Option<String> {
 		"image/jpeg"
 	} else if body.starts_with(b"\x89PNG\r\n\x1a\n") {
 		"image/png"
+	} else if body.get(4..8) == Some(b"ftyp") {
+		match body.get(8..12)? {
+			b"heic" | b"heix" => "image/heic",
+			b"avif" | b"avis" => "image/avif",
+			_ => return None,
+		}
 	} else if body.starts_with(b"RIFF") && body.get(8..12) == Some(b"WEBP") {
 		"image/webp"
 	} else if body.starts_with(b"GIF89a") || body.starts_with(b"GIF87a") {
@@ -544,6 +590,14 @@ mod tests {
 			Some("image/png")
 		);
 		assert_eq!(photo_type(None, b"<html>no</html>"), None);
+		assert_eq!(
+			photo_type(None, b"0000ftypheic").as_deref(),
+			Some("image/heic")
+		);
+		assert_eq!(photo_type(None, b"0000ftypmp42"), None);
+		assert_eq!(video_type(b"0000ftypmp42"), Some("video/mp4"));
+		assert_eq!(video_type(b"0000ftypheic"), None);
+		assert_eq!(video_type(b"unknown"), None);
 	}
 
 	#[test]

@@ -7,7 +7,7 @@
 	import MagnifyingGlassIcon from "phosphor-svelte/lib/MagnifyingGlassIcon";
 	import { accountEpoch, isAccountEpochCurrent } from "#lib/api/account-caches.ts";
 	import { signedInProfileIdSnapshot } from "#lib/api/current-session.ts";
-	import { lastAlbumAttempt } from "#lib/chat/album-cache.ts";
+	import { lastAlbumAttempt, watchAlbumSaves } from "#lib/chat/album-cache.ts";
 	import { albumCards, albumChatLinks, openVerified, replyToAlbum, syncAll, type Card, type Progress } from "#lib/chat/album-library.ts";
 	import { albumKey, hasAlbumDisk, saveAlbum, verifyShare } from "#lib/chat/album-sync.ts";
 	import { listSaved } from "#lib/chat/offline-albums.ts";
@@ -62,9 +62,7 @@
 			const albums = await listSaved(data.ourProfileId, history);
 			if (!active() || id !== sequence) return;
 			counts = Object.fromEntries(albums.map((album) => [album.id, album.items.length]));
-			const last = history[0];
-			result = last?.openedAt && last?.albumId === attempt?.album && !counts[last.owner + "/" + last.albumId]
-				? (attempt?.status ?? "") : "";
+			result = attempt?.status ?? "";
 		} catch {
 			if (active() && id === sequence) result = "Device storage is unavailable. Check free space and try again.";
 		} finally {
@@ -109,10 +107,12 @@
 		chatLinks = [];
 	}
 	onMount(() => {
+		const unwatch = watchAlbumSaves(() => { if (active()) void refresh(); });
 		void refresh();
 		const visibility = () => { if (document.hidden) pause(); else void refresh(true); };
 		document.addEventListener("visibilitychange", visibility);
 		return () => {
+			unwatch();
 			document.removeEventListener("visibilitychange", visibility);
 			disposed = true;
 			pause();

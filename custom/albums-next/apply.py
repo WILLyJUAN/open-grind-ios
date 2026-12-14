@@ -37,7 +37,7 @@ for name in ("album-library.test.ts", "album-gallery.svelte.test.ts"):
 
 patch("src/lib/components/album/album.ts",
       ('return mediaFileKindOf(contentType) === "video";',
-       'return /^(video|mp4|mov)$/i.test(contentType) || mediaFileKindOf(contentType.toLowerCase()) === "video";'))
+       'const type = contentType.split(";")[0]?.trim().toLowerCase() ?? "";\n\treturn /^(video|mp4|mov|m4v|quicktime|webm|application\\/mp4)$/.test(type) || mediaFileKindOf(type) === "video";'))
 copy("album-cache.ts", "src/lib/chat/album-cache.ts", "album-cache.ts")
 copy("opened-albums.ts", "src/lib/chat/opened-albums.ts", "opened-albums.ts")
 copy("album-cache.test.ts", "src/lib/chat/album-cache.test.ts", "album-cache.test.ts")

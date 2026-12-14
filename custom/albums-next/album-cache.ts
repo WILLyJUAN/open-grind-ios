@@ -58,10 +58,9 @@ export function albumMediaUrl(
 		item.processing ||
 		// Received content can use -1 where our own content omits the counter.
 		(item.remainingViews !== undefined && item.remainingViews !== -1) ||
-		!item.url.startsWith("https://") ||
-		!/^(image\/|video\/|(?:photo|image|jpe?g|png|webp|video|mp4|mov)$)/i.test(
-			item.contentType,
-		)
+		// The API label can be a bare file extension or a generic MIME type.
+		// The native reader validates the delivered photo/video response.
+		!item.url.startsWith("https://")
 	)
 		return src;
 	// This is a local ogmedia parameter. Never append it to the CDN URL.
@@ -85,7 +84,7 @@ export function beginAlbumOpen(message: ApiResponseMessage) {
 	const status = duration === "once" ? "View-once albums stay in the chat."
 		: duration === "timed" ? "This share has a time limit."
 		: duration === "unknown" ? "The app could not verify whether this album has a time limit."
-		: persistentOwner(message) !== undefined ? "Waiting for a full photo or video. Reopen the album if loading stopped."
+		: persistentOwner(message) !== undefined ? "Tap Save in the album viewer to download photos and videos."
 		: !message.body.isViewable ? "This album is locked."
 		: "Could not verify this album’s sender or account.";
 	last = { album: message.body.albumId, status, saved: false };
@@ -160,6 +159,27 @@ export function confirmPhoto(albumId: number, src: string): Promise<void> {
 		.finally(() => pending.delete(task));
 	pending.add(task);
 	return task;
+}
+
+const saveChanges = new Set<() => void>();
+export function watchAlbumSaves(listener: () => void) {
+	saveChanges.add(listener);
+	return () => { saveChanges.delete(listener); };
+}
+
+// A user-initiated transfer belongs to the account, not the mounted lightbox.
+// Keep the status only in memory. A slow video must not hold up the gallery.
+export function trackAlbumSave(album: number, task: Promise<string>): Promise<string> {
+	const attempt = { album, status: "Saving album…", saved: false };
+	last = attempt;
+	return task.then((result) => {
+		if (last === attempt) {
+			attempt.saved = result.startsWith("Saved ");
+			attempt.status = result || "Saving stopped. Open the album to retry.";
+		}
+		for (const changed of saveChanges) changed();
+		return result;
+	});
 }
 
 export async function lastAlbumAttempt() {

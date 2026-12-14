@@ -144,6 +144,12 @@ impl Disk {
 		Some((data, mime, total))
 	}
 
+	pub(crate) fn video_mime(&self, first: &str) -> Option<String> {
+		let entry = self.index.get(first)?;
+		(entry.mime.starts_with("video/") && entry.saved.as_ref()?.video)
+			.then(|| entry.mime.clone())
+	}
+
 	// Only complete media can be opened in the offline gallery.
 	pub(crate) fn complete(
 		&self,
