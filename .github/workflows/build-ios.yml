@@ -7,6 +7,7 @@ on:
     branches:
       - custom/nearby-grid
       - codex/album-disk-cache
+      - codex/swipe-profiles
     paths:
       - 'custom/**'
       - '.github/workflows/build-ios.yml'
@@ -46,6 +47,7 @@ jobs:
       - name: Apply custom grid and offline album gallery
         run: |
           python3 custom/apply.py source
+          python3 custom/swipes/apply.py source
           cmp custom/nearby.check.ts source/src/lib/grid/nearby.check.ts
           rm source/src/lib/grid/nearby.check.ts
           git -C source diff --check
@@ -84,7 +86,7 @@ jobs:
             test -f src-tauri/.patched/http2/Cargo.toml
             cargo metadata --locked --format-version 1 --manifest-path src-tauri/Cargo.toml > /dev/null
             bun run check
-            bun x vitest run src/lib/chat/album-cache.test.ts src/lib/components/album chat-attachments.test.ts ChatQuickActions.svelte.test.ts preferences.svelte.test.ts conversation-state-paging.svelte.test.ts history-anchor.test.ts visitor-history.test.ts tab-reselect.test.ts
+            bun x vitest run src/lib/chat/album-cache.test.ts src/lib/components/album chat-attachments.test.ts ChatQuickActions.svelte.test.ts preferences.svelte.test.ts conversation-state-paging.svelte.test.ts history-anchor.test.ts visitor-history.test.ts tab-reselect.test.ts swipe-deck
             bun run build
           '
           git diff --exit-code
