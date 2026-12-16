@@ -1,4 +1,5 @@
 import Foundation
+import NaturalLanguage
 import SwiftUI
 import Translation
 import UIKit
@@ -7,7 +8,7 @@ import UIKit
 public typealias ChatTranslationReply = @convention(c) (UInt64, UnsafePointer<CChar>?) -> Void
 
 @_cdecl("og_chat_translate")
-public func translateChat(_ json: UnsafePointer<CChar>, _ reverse: UInt8,
+public func translateChat(_ json: UnsafePointer<CChar>, _ mode: UInt8,
                           _ id: UInt64, _ reply: @escaping ChatTranslationReply) {
     guard #available(iOS 18.0, *) else {
         "unsupported".withCString { reply(id, $0) }
@@ -17,8 +18,41 @@ public func translateChat(_ json: UnsafePointer<CChar>, _ reverse: UInt8,
         reply(id, nil)
         return
     }
+    let code: String
+    switch mode {
+    case 0: code = "es"
+    case 1: code = "ru"
+    case 2: code = "en"
+    case 3:
+        guard texts.count == 1, let text = texts.first else {
+            reply(id, nil)
+            return
+        }
+        let recognizer = NLLanguageRecognizer()
+        recognizer.languageConstraints = [.english, .spanish]
+        recognizer.processString(text)
+        code = recognizer.dominantLanguage == .english ? "en" : "es"
+    default:
+        reply(id, nil)
+        return
+    }
     Task { @MainActor in
-        ChatTranslationJob(id: id, reply: reply).start(texts, reverse: reverse != 0)
+        let source = Locale.Language(identifier: code)
+        let target = Locale.Language(identifier: code == "ru" ? "es" : "ru")
+        let configuration: TranslationSession.Configuration
+        if #available(iOS 26.4, *) {
+            let availability = LanguageAvailability(preferredStrategy: .highFidelity)
+            let status = await availability.status(from: source, to: target)
+            let strategy: TranslationSession.Strategy
+            switch status {
+            case .installed, .supported: strategy = .highFidelity
+            default: strategy = .lowLatency
+            }
+            configuration = .init(source: source, target: target, preferredStrategy: strategy)
+        } else {
+            configuration = .init(source: source, target: target)
+        }
+        ChatTranslationJob(id: id, reply: reply).start(texts, configuration: configuration)
     }
 }
 
@@ -34,7 +68,7 @@ private final class ChatTranslationJob {
         self.reply = reply
     }
 
-    func start(_ texts: [String], reverse: Bool) {
+    func start(_ texts: [String], configuration: TranslationSession.Configuration) {
         guard let window = UIApplication.shared.connectedScenes
             .compactMap({ $0 as? UIWindowScene })
             .first(where: { $0.activationState == .foregroundActive })?.keyWindow,
@@ -46,10 +80,7 @@ private final class ChatTranslationJob {
 
         // Keep Apple's download sheet attached to a live view. No separate
         // window, keyboard changes or hit targets over the conversation.
-        let content = Color.clear.translationTask(
-            source: Locale.Language(identifier: reverse ? "ru" : "es"),
-            target: Locale.Language(identifier: reverse ? "es" : "ru")
-        ) { [self] session in
+        let content = Color.clear.translationTask(configuration) { [self] session in
             do {
                 let requests = texts.map { TranslationSession.Request(sourceText: $0) }
                 let results = try await session.translations(from: requests)

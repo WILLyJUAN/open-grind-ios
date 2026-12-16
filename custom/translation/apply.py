@@ -30,7 +30,8 @@ screen = chat / "ConversationScreen.svelte"
 edit(screen, 'import { untrack } from "svelte";', '''import { untrack } from "svelte";
 	import { provideTranslation, translatorFor } from "./translation/chat-translation.svelte.ts";''')
 edit(screen, "let composerHeight = $state(0);", '''const translator = $derived(
-		translatorFor(conversationState.ourProfileId, conversationState.conversationId),
+		translatorFor(conversationState.ourProfileId, conversationState.conversationId,
+			() => conversationState.messages),
 	);
 	provideTranslation(() => translator);
 	$effect(() => {
@@ -46,13 +47,17 @@ edit(nav, '<script lang="ts">', '''<script lang="ts">
 edit(nav, '<ChatQuickActions state=', '''<TranslationSwitch />
 				<ChatQuickActions state=''')
 
+edit(chat / "messages/message/Message.svelte", '<TextMessage message={message.body} />',
+     '<TextMessage message={message.body} messageId={message.messageId} />')
 bubble = chat / "messages/message/TextMessage.svelte"
+edit(bubble, 'let { message }: { message: TextMessage["body"] }',
+     'let { message, messageId }: { message: TextMessage["body"]; messageId?: string }')
 edit(bubble, '<script lang="ts">', '''<script lang="ts">
 	import IncomingTranslation from "../../translation/IncomingTranslation.svelte";
 	import { getMessageContext } from "./context";
 	const details = getMessageContext();''')
 edit(bubble, '</MessageBubble>', '''	{#if !details().isOut}
-		<IncomingTranslation text={message.text} />
+		<IncomingTranslation text={message.text} {messageId} />
 	{/if}
 </MessageBubble>''')
 

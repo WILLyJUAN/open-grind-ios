@@ -48,11 +48,18 @@ extern "C" fn reply(id: u64, response: *const c_char) {
 }
 
 #[tauri::command]
-pub async fn translate_chat(texts: Vec<String>, reverse: bool) -> ResultText {
+pub async fn translate_chat(texts: Vec<String>, source: String) -> ResultText {
     if texts.is_empty() || texts.len() > 12 || texts.iter().any(|t| t.is_empty() || t.len() > 32768)
     {
         return Err("invalid");
     }
+    let mode = match source.as_str() {
+        "es" => 0,
+        "ru" => 1,
+        "en" => 2,
+        "auto" if texts.len() == 1 => 3,
+        _ => return Err("invalid"),
+    };
     let translate = TRANSLATE.get().ok_or("unavailable")?;
     let json = serde_json::to_vec(&texts).map_err(|_| "invalid")?;
     let payload = CString::new(json).map_err(|_| "invalid")?;
@@ -61,7 +68,7 @@ pub async fn translate_chat(texts: Vec<String>, reverse: bool) -> ResultText {
     let (tx, rx) = oneshot::channel();
     *CURRENT.lock().map_err(|_| "unavailable")? = Some((id, tx));
     // SAFETY: Swift copies the JSON synchronously before returning.
-    unsafe { translate(payload.as_ptr(), u8::from(reverse), id, reply) };
+    unsafe { translate(payload.as_ptr(), mode, id, reply) };
     let result = tokio::time::timeout(Duration::from_secs(185), rx).await;
     let _ = take(id);
     match result {

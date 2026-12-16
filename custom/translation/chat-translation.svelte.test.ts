@@ -1,5 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { language, preceding } from "./chat-language.ts";
 import { argentine, plan } from "./rioplatense.ts";
 import { translatorFor } from "./chat-translation.svelte.ts";
 import TranslationFixture from "./TranslationFixture.svelte";
@@ -48,6 +49,93 @@ describe("Argentine chat", () => {
 		expect(await enabled().translate(input)).toBe(result);
 		expect(invoke).not.toHaveBeenCalled();
 	});
+	it.each([
+		["письку", "pito"],
+		["Письмо", "carta"],
+		["Член клуба", "miembro del club"],
+		["Покажи мне свою письку", "Mostrame tu pito"],
+		["покажешь свой член?", "¿Me mostrás tu pija?"],
+		["Не показывай мне свой член", "No me muestres tu pija"],
+		["Я скорее пассив", "Soy más pasivo"],
+		["Как насчёт завтра?", "¿Te pinta mañana?"],
+		["Хочу увидеть твою письку 😘", "Quiero ver tu pito 😘"],
+	])("uses local Spanish for %s", async (input, result) => {
+		expect(await enabled().translate(input, true)).toBe(result);
+		expect(invoke).not.toHaveBeenCalled();
+	});
+	it.each([
+		["¿Tu bulto huele rico?", "У тебя там приятно пахнет?"],
+		["me re ceba el 69", "Меня очень заводит поза 69"],
+		["me excita el 69 con olor a sudor", "Меня заводит поза 69, когда пахнет потом"],
+		["no me ceba un 69", "Меня не заводит поза 69"],
+		["¿Puedo chuparte un poco la chota?", "Можно немного пососать у тебя?"],
+		["¿Te puedo dedear?", "Можно поласкать тебя пальцами?"],
+		["I wanna fuck you hard", "Хочу жёстко трахнуть тебя"],
+		["breed me", "Кончи в меня"],
+		["don't breed me", "Не кончай в меня"],
+		["don’t fuck me", "Не трахай меня"],
+		["soy más pas", "Я скорее пассив"],
+		["a pelo?", "Без презерватива?"],
+	])("interprets idioms in %s", async (input, result) => {
+		expect(await enabled().translate(input)).toBe(result);
+		expect(invoke).not.toHaveBeenCalled();
+	});
+	it("normalizes inflections inside a new sentence and restores local tone", async () => {
+		const chat = enabled();
+		invoke.mockResolvedValueOnce(["¿Puedes enseñarme tu pene mañana?"]);
+		expect(await chat.translate("Можешь показать мне свою письку завтра?", true))
+			.toBe("¿Podés enseñarme tu pito mañana?");
+		expect(invoke).toHaveBeenCalledExactlyOnceWith("translate_chat", {
+			source: "ru", texts: ["Можешь показать мне свой пенис завтра?"],
+		});
+		expect(plan("С твоей писькой всё в порядке?", true)).toEqual([{ apple: "С твоим пенисом всё в порядке?" }]);
+		expect(plan("Письмо для члена клуба", true)).toEqual([{ apple: "Письмо для члена клуба" }]);
+		expect(argentine("Una carta para el miembro del club", "Письмо для члена клуба")).toBe("Una carta para el miembro del club");
+		expect(argentine("¿Tú quieres venir conmigo? Es para ti. Muéstrame.", "")).toBe("¿Vos querés venir conmigo? Es para vos. Mostrame.");
+	});
+	it("preserves ordinary meanings and usernames", () => {
+		expect(plan("el bulto del viaje", false)).toEqual([{ apple: "el bulto del viaje" }]);
+		expect(plan("me ceba un mate", false)).toEqual([{ apple: "me ceba un mate" }]);
+		expect(plan("breeding dogs", false)).toEqual([{ apple: "breeding dogs" }]);
+		expect(plan("письмо @письку https://example.org/писька", true)).toEqual([{ apple: "письмо @письку https://example.org/писька" }]);
+		expect(plan("Hoy me re ceba esta música", false)).toEqual([{ apple: "Hoy me gusta mucho esta música" }]);
+	});
+	it("keeps the order when the language changes in a single bubble", async () => {
+		invoke.mockResolvedValueOnce(["Можешь позвонить?"]).mockResolvedValueOnce(["Я в пути."]);
+		expect(await enabled().translate("Can u call? Estoy en camino ahora.")).toBe("Можешь позвонить? Я в пути.");
+		expect(invoke.mock.calls.map(call => call[1].source)).toEqual(["en", "es"]);
+	});
+	it("separates input languages and leaves the other queue running after a refusal", async () => {
+		const chat = enabled();
+		invoke.mockRejectedValueOnce("unavailable").mockResolvedValueOnce(["Я живу в Росарио"]);
+		expect(await Promise.all(["Can u call later?", "Vivo en Rosario"].map(t => chat.translate(t))))
+			.toEqual([null, "Я живу в Росарио"]);
+		expect(invoke.mock.calls).toEqual([
+			["translate_chat", { source: "en", texts: ["Can you call later?"] }],
+			["translate_chat", { source: "es", texts: ["Vivo en Rosario"] }],
+		]);
+		expect(language("Mystery", [])).toBe("auto");
+		expect(language("Cool", ["see you soon"])).toBe("en");
+		expect(language("¿Qué proponés?", ["see you soon"])).toBe("es");
+	});
+	it("uses only preceding sent text from this conversation and does not send history to Apple", async () => {
+		const row = (messageId: string, text: string) => ({ messageId, type: "Text", body: { text } });
+		const rows = [
+			row("6", "hola"), row("5", "bb"), { ...row("4", "hola"), unsent: true },
+			{ ...row("3", "hola"), status: "pending" }, { ...row("2", "hola"), type: "Image" },
+			row("1", "Do you have condoms?"),
+		];
+		expect(preceding(rows, "5")).toEqual(["Do you have condoms?"]);
+		expect(preceding(rows, "missing")).toEqual([]);
+		const chat = translatorFor(3, "room", () => rows)!;
+		chat.toggle();
+		expect(await chat.translate("bb", false, "5")).toBe("BB — без презерватива");
+		expect(await chat.translate("bb", false, "1")).toContain("зависит от контекста");
+		expect(plan("bb", false, ["Hola"])).toEqual([{ literal: "Малыш" }]);
+		invoke.mockResolvedValueOnce(["Отлично"]);
+		await chat.translate("Awesome", false, "5");
+		expect(invoke).toHaveBeenCalledExactlyOnceWith("translate_chat", { source: "en", texts: ["Awesome"] });
+	});
 	it("disambiguates complete phrases and preserves links", () => {
 		expect(plan("mi lugar de trabajo", false)).toEqual([{ apple: "mi lugar de trabajo" }]);
 		expect(plan("no soy activo", false)).toEqual([{ literal: "Я не актив" }]);
@@ -73,7 +161,7 @@ describe("Argentine chat", () => {
 		expect(await chat.translate("Ты хочешь пойти потанцевать? Спасибо! Сообщи завтра.", true))
 			.toBe("¿Vos querés ir a bailar? Gracias! Avisame mañana.");
 		expect(invoke).toHaveBeenCalledExactlyOnceWith("translate_chat", {
-			texts: ["Ты хочешь пойти потанцевать?", "Сообщи завтра."], reverse: true,
+			texts: ["Ты хочешь пойти потанцевать?", "Сообщи завтра."], source: "ru",
 		});
 	});
 	it("batches in order, coalesces duplicates and leaves no messages on disk", async () => {
@@ -81,7 +169,7 @@ describe("Argentine chat", () => {
 		invoke.mockResolvedValueOnce(["один", "два"]);
 		const results = await Promise.all(["uno", "dos", "uno"].map(t => chat.translate(t)));
 		expect(results).toEqual(["один", "два", "один"]);
-		expect(invoke).toHaveBeenCalledExactlyOnceWith("translate_chat", { texts: ["uno", "dos"], reverse: false });
+		expect(invoke).toHaveBeenCalledExactlyOnceWith("translate_chat", { texts: ["uno", "dos"], source: "es" });
 		expect(localStorage.length).toBe(1);
 	});
 	it("ignores old responses and pauses after a failed download until toggled", async () => {
@@ -126,7 +214,7 @@ describe("Argentine chat", () => {
 		await fireEvent.input(draft, { target: { value: "Ты хочешь завтра в кино?" } });
 		await fireEvent.click(screen.getByRole("button"));
 		expect(invoke).toHaveBeenCalledExactlyOnceWith("translate_chat", {
-			texts: ["Ты хочешь завтра в кино?"], reverse: true,
+			texts: ["Ты хочешь завтра в кино?"], source: "ru",
 		});
 		await fireEvent.input(draft, { target: { value: "Поменял планы" } });
 		delayed.resolve(["¿Quieres ir al cine mañana?"]);

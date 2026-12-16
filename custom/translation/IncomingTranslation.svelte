@@ -2,7 +2,7 @@
 	import { observeIntersection } from "#lib/util/observe-intersection.ts";
 	import { useTranslation } from "./chat-translation.svelte.ts";
 
-	let { text }: { text: string } = $props();
+	let { text, messageId }: { text: string; messageId?: string } = $props();
 	const read = useTranslation();
 	const chat = $derived(read());
 	let anchor = $state<HTMLElement>();
@@ -11,13 +11,14 @@
 	$effect(() => {
 		const current = chat;
 		const source = text;
+		const id = messageId;
 		output = null;
 		if (!current?.enabled || !anchor) return;
 		let active = true;
 		const observer = observeIntersection(anchor, {
 			once: true,
 			handle: async () => {
-				const value = await current.translate(source);
+				const value = await current.translate(source, false, id);
 				if (active) output = value;
 			},
 		});

@@ -1,3 +1,6 @@
+import { draftPhrase, intimateContext, language, localizeNouns, normalizeRussian } from "./chat-language.ts";
+import { incomingPhrase, normalizeIncoming } from "./chat-idioms.ts";
+
 // Exact chat phrases only. Never substitute a role, a sexual preference or
 // a question about hosting inside an unrelated sentence or a negation.
 type Pairs = [string, string][];
@@ -288,6 +291,25 @@ const outgoing: Pairs = [
 	["ты меня заводишь|ты меня возбуждаешь", "Me calentás"],
 	["какая у тебя роль|какая роль|ты кто по роли|роль", "¿Qué rol sos?"],
 	["я актив|актив", "Soy activo"],
+	["я больше пассив|я скорее пассив|я чаще пассив|больше пассив", "Soy más pasivo"],
+	["я больше актив|я скорее актив|я чаще актив|больше актив", "Soy más activo"],
+	["как тебе|ну как тебе|тебе нравится", "¿Te gusta?"],
+	["как тебе идея|как тебе такой план", "¿Qué te parece el plan?"],
+	["письмо", "carta"],
+	["член клуба", "miembro del club"],
+	["хуй знает|хз вообще|я хз", "Ni idea"],
+	["без резинки не хочу|только в резинке", "Solo con preservativo"],
+	["покажи фото|покажи фотку|скинь фотку", "Mandame una foto"],
+	["давай увидимся завтра|хочешь встретиться завтра|может завтра встретимся", "¿Te pinta vernos mañana?"],
+	["ты где сейчас|где сейчас", "¿Por dónde andás ahora?"],
+	["как насчет завтра|давай завтра|может завтра", "¿Te pinta mañana?"],
+	["покажи мне|покажи", "Mostrame"],
+	["покажешь", "¿Me mostrás?"],
+	["хочу увидеть тебя|хочу тебя увидеть|я хочу тебя увидеть", "Tengo ganas de verte"],
+	["хочешь приехать ко мне|хочешь ко мне", "¿Te pinta venir a casa?"],
+	["давай выпьем пива|выпьем пива", "¿Te pinta tomar una birra?"],
+	["поехали ко мне|пойдем ко мне", "¿Vamos a casa?"],
+	["ты мне нравишься очень|ты мне реально нравишься", "Me re gustás"],
 	["я пассив|пассив", "Soy pasivo"],
 	["я универсал|универсал", "Soy versátil"],
 	["ты актив", "¿Sos activo?"],
@@ -301,7 +323,7 @@ const outgoing: Pairs = [
 ];
 
 function key(text: string) {
-	return text.toLowerCase().replace(/ё/g, "е").replace(/[áéíóúü]/g,
+	return text.toLowerCase().replace(/’/g, "\u0027").replace(/ё/g, "е").replace(/[áéíóúü]/g,
 		(c) => "aeiouu"["áéíóúü".indexOf(c)]!).replace(/\s+/g, " ").trim();
 }
 
@@ -359,14 +381,24 @@ const voseo = new Map(Object.entries({
 	avísame: "avisame", pásame: "pasame", mándame: "mandame", envíame: "mandame",
 	llámame: "llamame", muéstrame: "mostrame", espérame: "esperame",
 	vente: "venite", apartamento: "departamento",
+	muestras: "mostrás", traes: "traés", crees: "creés", vuelves: "volvés",
+	miras: "mirás", llevas: "llevás", tomas: "tomás", comentas: "comentás",
+	recuerdas: "recordás", pareces: "parecés", eliges: "elegís",
+	mándamelo: "mandámelo", enséñame: "mostrame",
+	cuídate: "cuidate", quédate: "quedate", acércate: "acercate",
+	siéntate: "sentate", relájate: "relajate",
 }));
 
-export function argentine(text: string) {
-	return substitute(text, voseo, true);
+export function argentine(text: string, original = "") {
+	const local = substitute(localizeNouns(text, original), voseo, true);
+	return local.replace(/^(¿?)(ven|mira)(?=\s+(?:aquí|acá|a casa|conmigo|esto|eso)\b|[.!]|$)/iu,
+		(_, sign: string, verb: string) => sign + (verb.toLowerCase() === "ven" ? "Vení" : "Mirá"))
+		.replace(/\b([Pp]ara|[Aa]|[Dd]e|[Pp]or|[Ss]in) ti\b/g, "$1 vos")
+		.replace(/\b([Qq]uerés) (?:quedar|reunirte conmigo)(?=[ ?!.]|$)/g, "$1 que nos veamos");
 }
 
 export type Piece = { literal: string } | { apple: string };
-export function plan(text: string, reverse: boolean): Piece[] {
+export function plan(text: string, reverse: boolean, history: readonly string[] = []): Piece[] {
 	const dictionary = reverse ? ru : es;
 	const direct = (part: string): string | undefined => {
 		const suffix = part.match(/(\s*\p{Extended_Pictographic}[\p{Extended_Pictographic}\p{Emoji_Modifier}\s\uFE0F\u200D]*)$/u);
@@ -375,7 +407,7 @@ export function plan(text: string, reverse: boolean): Piece[] {
 			if (body) return body + suffix[0];
 		}
 		const cleaned = key(part.replace(/[¡!¿?.,;:\s…]+$/gu, "").replace(/^[¡¿\s]+/u, ""));
-		const expanded = reverse ? cleaned : key(substitute(cleaned, abbreviations));
+		const expanded = reverse || language(part, []) === "en" ? cleaned : key(substitute(cleaned, abbreviations));
 		if (!reverse && !dictionary.has(expanded)) {
 			// Greetings are often run together without any punctuation.
 			const greeting = /^(que onda bb|que onda|hola bb|hola|che) (.+)$/.exec(expanded);
@@ -389,7 +421,8 @@ export function plan(text: string, reverse: boolean): Piece[] {
 			const first = es.get(expanded.slice(0, -6));
 			if (first) return first + (first.endsWith("?") ? " А ты?" : ", а ты?");
 		}
-		const value = dictionary.get(cleaned) ?? dictionary.get(expanded);
+		const value = (reverse ? draftPhrase(cleaned) : incomingPhrase(expanded, history))
+			?? dictionary.get(cleaned) ?? dictionary.get(expanded);
 		if (!value) return;
 		if (/[?？]\s*$/u.test(part) && !value.endsWith("?")) return (reverse ? "¿" : "") + value + "?";
 		return value;
@@ -402,21 +435,32 @@ export function plan(text: string, reverse: boolean): Piece[] {
 	const chunks = text.split(/([,;!?\n]+[ \t]*|\.[ \t]+)/u);
 	const result: Piece[] = [];
 	let unknown = "";
+	let currentLanguage = "auto";
 	function flush() {
 		if (!unknown) return;
-		const source = reverse ? unknown : substitute(unknown, abbreviations);
+		const english = !reverse && language(unknown, history) === "en";
+		const source = reverse ? normalizeRussian(unknown) :
+			normalizeIncoming(english ? unknown : substitute(unknown, abbreviations), english, intimateContext(history));
 		if (/\p{L}/u.test(source)) {
 			const tail = source.length - source.trimEnd().length;
 			result.push({ apple: source.trimEnd() });
 			if (tail) result.push({ literal: source.slice(-tail) });
 		} else result.push({ literal: source });
 		unknown = "";
+		currentLanguage = "auto";
 	}
 	for (let i = 0; i < chunks.length; i += 2) {
 		const part = chunks[i]!;
 		const separator = chunks[i + 1] ?? "";
 		const value = direct(part + separator.trim());
 		if (!value) {
+			if (!reverse && part.trim()) {
+				const nextLanguage = language(part, []);
+				if (nextLanguage !== "auto") {
+					if (currentLanguage !== "auto" && nextLanguage !== currentLanguage) flush();
+					currentLanguage = nextLanguage;
+				}
+			}
 			unknown += part + separator;
 			continue;
 		}

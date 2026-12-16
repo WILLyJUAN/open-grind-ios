@@ -9,7 +9,7 @@
 
 {#if chat}
 	<button type="button" role="switch" aria-checked={chat.enabled}
-		aria-label={labels.toggle + " ES → RU"} title={labels.toggle + " ES → RU"}
+		aria-label={labels.toggle + " ES/EN → RU"} title={labels.toggle + " ES/EN → RU"}
 		class="flex size-11 shrink-0 items-center justify-center rounded-full"
 		onclick={() => chat?.toggle()}>
 		<span class={["flex size-9 items-center justify-center rounded-full",
