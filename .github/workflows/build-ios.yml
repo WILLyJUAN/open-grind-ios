@@ -38,11 +38,16 @@ jobs:
 
       - name: Download Open Grind source
         run: |
-          git clone https://git.opengrind.org/open-grind/open-grind.git source
+          # Check out only the pinned tree. A checkout of the default branch
+          # first can leave CRLF from its .gitattributes in unchanged blobs.
+          git clone --no-checkout https://git.opengrind.org/open-grind/open-grind.git source
           cd source
-          git checkout 56367b2a1a554c474d06cb503ea054ad03904b5a
+          git config --local core.autocrlf input
+          git config --local core.attributesFile /dev/null
+          git checkout --detach 56367b2a1a554c474d06cb503ea054ad03904b5a
           git submodule update --init --recursive
           git rev-parse HEAD
+          git diff --exit-code HEAD --
 
       - name: Apply custom grid and offline album gallery
         run: |
