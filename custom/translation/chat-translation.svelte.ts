@@ -21,19 +21,19 @@ export function translationLabels() {
 	const locale = getLocale().toLowerCase();
 	if (locale.startsWith("ru")) return {
 		toggle: "Автоперевод", on: "Перевод с испанского и английского на русский включён",
-		off: "Автоперевод выключен", translate: "Перевести на 🇦🇷", undo: "Вернуть оригинал",
+		off: "Автоперевод выключен", autoSend: "Автоотправка на испанском", showOriginal: "Показать оригинал", showTranslation: "Показать перевод", translate: "Перевести на 🇦🇷", undo: "Вернуть оригинал",
 		error: "Apple Перевод недоступен. Проверьте загрузку нужных языков и повторите попытку.",
 		unsupported: "Для перевода Apple нужна iOS 18 или новее.",
 	};
 	if (locale.startsWith("es")) return {
 		toggle: "Traducción automática", on: "Traducción de español e inglés a ruso activada",
-		off: "Traducción desactivada", translate: "Traducir al español 🇦🇷", undo: "Restaurar original",
+		off: "Traducción desactivada", autoSend: "Envío automático en español", showOriginal: "Ver original", showTranslation: "Ver traducción", translate: "Traducir al español 🇦🇷", undo: "Restaurar original",
 		error: "Traducción de Apple no disponible. Verificá los idiomas descargados e intentá de nuevo.",
 		unsupported: "La traducción de Apple requiere iOS 18 o posterior.",
 	};
 	return {
 		toggle: "Auto-translate", on: "Spanish and English to Russian translation on",
-		off: "Auto-translation off", translate: "Translate to Spanish 🇦🇷", undo: "Restore original",
+		off: "Auto-translation off", autoSend: "Auto-send in Spanish", showOriginal: "Show original", showTranslation: "Show translation", translate: "Translate to Spanish 🇦🇷", undo: "Restore original",
 		error: "Apple Translation unavailable. Check your downloaded languages and try again.",
 		unsupported: "Apple Translation requires iOS 18 or later.",
 	};
@@ -48,6 +48,8 @@ export function translatorFor(owner: number, conversation: string, messages?: Me
 type Entry = { source: Source; text: string; done: (text: string | null) => void };
 export class ChatTranslation {
 	enabled = $state(false);
+	autoSend = $state(false);
+	#autoSendEpoch = 0;
 	#key: string;
 	#epoch = 0;
 	#cache = new Map<string, Promise<string | null>>();
@@ -59,7 +61,10 @@ export class ChatTranslation {
 	constructor(key: string, messages: Messages = () => []) {
 		this.#messages = messages;
 		this.#key = key;
-		try { this.enabled = localStorage.getItem(key) === "1"; } catch { /* session only */ }
+		try {
+			this.enabled = localStorage.getItem(key) === "1";
+			this.autoSend = localStorage.getItem(key + ":auto-send") === "1";
+		} catch { /* session only */ }
 	}
 
 	toggle() {
@@ -73,6 +78,24 @@ export class ChatTranslation {
 		toast.info(this.enabled ? labels.on : labels.off);
 	}
 
+	toggleAutoSend() {
+		this.autoSend = !this.autoSend;
+		this.#autoSendEpoch++;
+		try {
+			if (this.autoSend) localStorage.setItem(this.#key + ":auto-send", "1");
+			else localStorage.removeItem(this.#key + ":auto-send");
+		} catch { /* session only */ }
+	}
+
+	async prepareOutgoing(text: string): Promise<string | null> {
+		if (!this.autoSend || !/[а-яё]/i.test(text.replace(/(?:https?:\/\/|www\.)\S+|[@#]\S+/gi, ""))) return text;
+		const epoch = this.#epoch;
+		const mode = this.#autoSendEpoch;
+		const result = await this.translate(text, true);
+		if (!this.autoSend || epoch !== this.#epoch || mode !== this.#autoSendEpoch) return null;
+		return result;
+	}
+
 	clear() {
 		this.#epoch++;
 		this.#failed.clear();
@@ -82,7 +105,7 @@ export class ChatTranslation {
 
 	async translate(text: string, reverse = false, messageId?: string): Promise<string | null> {
 		const epoch = this.#epoch;
-		if (!this.enabled || !text.trim()) return null;
+		if ((!this.enabled && !(reverse && this.autoSend)) || !text.trim()) return null;
 		if (!reverse && !/[a-záéíóúñü]/i.test(text.replace(/(?:https?:\/\/|www\.)\S+|[@#]\S+/gi, ""))) return null;
 		const history = reverse || messageId !== undefined ? preceding(this.#messages(), messageId) : [];
 		const pieces = plan(text, reverse, history);

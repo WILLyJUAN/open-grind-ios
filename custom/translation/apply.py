@@ -56,18 +56,68 @@ edit(bubble, '<script lang="ts">', '''<script lang="ts">
 	import IncomingTranslation from "../../translation/IncomingTranslation.svelte";
 	import { getMessageContext } from "./context";
 	const details = getMessageContext();''')
-edit(bubble, '</MessageBubble>', '''	{#if !details().isOut}
+edit(bubble, '''	<span class="wrap-anywhere whitespace-pre-wrap" translate="no"
+		>{message.text}</span
+	>''', '''	{#if details().isOut}
+		<span class="wrap-anywhere whitespace-pre-wrap" translate="no">{message.text}</span>
+	{:else}
 		<IncomingTranslation text={message.text} {messageId} />
-	{/if}
-</MessageBubble>''')
+	{/if}''')
 
 composer = chat / "message-composer/MessageComposer.svelte"
 edit(composer, '<script lang="ts">', '''<script lang="ts">
-	import DraftTranslation from "../translation/DraftTranslation.svelte";''')
+	import DraftTranslation from "../translation/DraftTranslation.svelte";
+	import { useTranslation } from "../translation/chat-translation.svelte.ts";''')
 edit(composer, '\t{#if replyTo}', '''	{#key conversationId}
-		<DraftTranslation bind:value={textContent} {disabled} />
+		<DraftTranslation bind:value={textContent} disabled={disabled || sendingText} />
 	{/key}
 	{#if replyTo}''')
+
+edit(composer, '''	async function onSubmit() {
+		const text = textContent.trim();
+		if (text === "") return;
+		try {
+			await onSend([draftFromMessage({ type: "Text", body: { text } })]);
+			textContent = "";
+			drafts.discard(conversationId);''', '''	const readTranslation = useTranslation();
+	let sendingText = $state(false);
+	let composerAlive = true;
+	onDestroy(() => { composerAlive = false; });
+
+	async function onSubmit() {
+		const original = textContent;
+		const text = original.trim();
+		if (disabled || sendingText || text === "") return;
+		const chatId = conversationId;
+		const replyId = replyTo?.messageId;
+		const translator = readTranslation();
+		sendingText = true;
+		try {
+			const outgoing = translator?.autoSend ? await translator.prepareOutgoing(text) : text;
+			if (!outgoing || !composerAlive || disabled || chatId !== conversationId
+				|| original !== textContent || replyId !== replyTo?.messageId
+				|| translator !== readTranslation()) return;
+			await onSend([draftFromMessage({ type: "Text", body: { text: outgoing } })]);
+			if (composerAlive && chatId === conversationId && textContent === original) {
+				textContent = "";
+				drafts.discard(chatId);
+			}''')
+edit(composer, '''				label: t("chat.composer.errors.sendFailed"),
+				error,
+			});
+		}
+	}''', '''				label: t("chat.composer.errors.sendFailed"),
+				error,
+			});
+		} finally {
+			sendingText = false;
+		}
+	}''')
+edit(composer, '<ComposerSubmitButton />', '<ComposerSubmitButton busy={sendingText} />')
+submit = chat / "message-composer/ComposerSubmitButton.svelte"
+edit(submit, 'const { disabled } = $derived(getMessageComposerContext()());', '''let { busy = false }: { busy?: boolean } = $props();
+	const { disabled } = $derived(getMessageComposerContext()());''')
+edit(submit, '\t{disabled}', '\tdisabled={disabled || busy}')
 
 copy(native / "src/chat_translation.rs")
 lib = native / "src/lib.rs"

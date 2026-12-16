@@ -187,15 +187,20 @@ describe("Argentine chat", () => {
 		expect(invoke).toHaveBeenCalledTimes(2);
 		expect(await chat.translate("hola")).toBe("Привет");
 	});
-	it("shows translation below the original, translates the draft, and restores it", async () => {
+	it("replaces the incoming original until tapped, translates the draft, and restores it", async () => {
 		render(TranslationFixture, { chat: translatorFor(1, "test")! });
-		const toggle = screen.getByRole("switch");
+		const toggle = screen.getByRole("switch", { name: /Автоперевод ES/ });
 		expect(toggle.getAttribute("aria-checked")).toBe("false");
 		await fireEvent.click(toggle);
+		const translated = await screen.findByText("Как дела, красавчик? Можешь принять у себя?");
+		expect(screen.queryByText("q onda bb, tns lugar?")).toBeNull();
+		await fireEvent.click(translated);
+		expect(screen.queryByText("Как дела, красавчик? Можешь принять у себя?")).toBeNull();
+		await fireEvent.click(screen.getByText("q onda bb, tns lugar?"));
 		await screen.findByText("Как дела, красавчик? Можешь принять у себя?");
 		const draft = screen.getByRole<HTMLTextAreaElement>("textbox");
 		await fireEvent.input(draft, { target: { value: "Хочешь встретиться сегодня?" } });
-		const button = screen.getByRole("button");
+		const button = screen.getByRole("button", { name: "Перевести на 🇦🇷" });
 		expect(button.getAttribute("type")).toBe("button");
 		await fireEvent.click(button);
 		await waitFor(() => expect(draft.value).toBe("¿Te pinta vernos hoy?"));
@@ -203,7 +208,43 @@ describe("Argentine chat", () => {
 		expect(draft.value).toBe("Хочешь встретиться сегодня?");
 		await fireEvent.click(toggle);
 		expect(screen.queryByText(/Можешь принять/)).toBeNull();
-		expect(screen.queryByRole("button")).toBeNull();
+		expect(screen.queryByRole("button", { name: "Перевести на 🇦🇷" })).toBeNull();
+		expect(screen.getByText("q onda bb, tns lugar?")).toBeTruthy();
+	});
+	it("auto-send is independent, opt-in, and persisted per chat", async () => {
+		const chat = translatorFor(1, "test")!;
+		render(TranslationFixture, { chat });
+		const mode = screen.getByRole("switch", { name: "Автоотправка на испанском" });
+		expect(mode.getAttribute("aria-checked")).toBe("false");
+		expect(await chat.prepareOutgoing("Спасибо!")).toBe("Спасибо!");
+		await fireEvent.click(mode);
+		expect(mode.getAttribute("aria-checked")).toBe("true");
+		expect(chat.enabled).toBe(false);
+		expect(await chat.prepareOutgoing("Спасибо!")).toBe("Gracias!");
+		expect(await chat.prepareOutgoing("Hola!")).toBe("Hola!");
+		expect(await chat.prepareOutgoing("https://example.org/тест")).toBe("https://example.org/тест");
+		expect(translatorFor(1, "test")?.autoSend).toBe(true);
+		expect(translatorFor(1, "another")?.autoSend).toBe(false);
+		expect(translatorFor(2, "test")?.autoSend).toBe(false);
+		await fireEvent.click(mode);
+		expect(await chat.prepareOutgoing("Спасибо!")).toBe("Спасибо!");
+	});
+	it("does not send the original when auto-translation fails", async () => {
+		const chat = translatorFor(1, "test")!;
+		chat.toggleAutoSend();
+		invoke.mockRejectedValueOnce("unavailable");
+		expect(await chat.prepareOutgoing("Ты хочешь завтра в кино?")).toBeNull();
+	});
+	it("ignores an auto-send result when its mode was changed during translation", async () => {
+		const chat = translatorFor(1, "test")!;
+		chat.toggleAutoSend();
+		const delayed = Promise.withResolvers<string[]>();
+		invoke.mockReturnValueOnce(delayed.promise);
+		const pending = chat.prepareOutgoing("Ты хочешь завтра в кино?");
+		chat.toggleAutoSend();
+		chat.toggleAutoSend();
+		delayed.resolve(["¿Quieres ir al cine mañana?"]);
+		expect(await pending).toBeNull();
 	});
 	it("uses Apple for free text but never overwrites subsequent edits", async () => {
 		const chat = enabled();
@@ -212,7 +253,7 @@ describe("Argentine chat", () => {
 		render(TranslationFixture, { chat });
 		const draft = screen.getByRole<HTMLTextAreaElement>("textbox");
 		await fireEvent.input(draft, { target: { value: "Ты хочешь завтра в кино?" } });
-		await fireEvent.click(screen.getByRole("button"));
+		await fireEvent.click(screen.getByRole("button", { name: "Перевести на 🇦🇷" }));
 		expect(invoke).toHaveBeenCalledExactlyOnceWith("translate_chat", {
 			texts: ["Ты хочешь завтра в кино?"], source: "ru",
 		});
