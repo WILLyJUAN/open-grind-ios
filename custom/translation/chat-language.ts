@@ -1,3 +1,5 @@
+import { adaptProse } from "./rioplatense-v2.ts";
+
 // Only the current utterance is passed to Translation. Derive small local hints
 // from the nearest preceding texts, independently of scroll/render order.
 export type Source = "ru" | "en" | "es" | "auto";
@@ -57,12 +59,7 @@ export function intimateContext(history: readonly string[]) {
 
 // Work on complete words. Never rewrite the content of a URL or username.
 export function inProse(text: string, change: (plain: string) => string): string {
-	let output = "", start = 0;
-	for (const match of text.matchAll(protectedText)) {
-		output += change(text.slice(start, match.index)) + match[0];
-		start = match.index! + match[0].length;
-	}
-	return output + change(text.slice(start));
+	return adaptProse(text, change);
 }
 
 const forms = new Map(Object.entries({

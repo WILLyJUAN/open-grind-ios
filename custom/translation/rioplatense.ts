@@ -1,5 +1,6 @@
 import { draftPhrase, intimateContext, language, localizeNouns, normalizeRussian } from "./chat-language.ts";
 import { incomingPhrase, normalizeIncoming } from "./chat-idioms.ts";
+import { adaptProse, chatChunks, contextualIncoming, keepsSpanishMeaningMarkers, naturalizeSpanish, useFormalRegister } from "./rioplatense-v2.ts";
 
 // Exact chat phrases only. Never substitute a role, a sexual preference or
 // a question about hosting inside an unrelated sentence or a negation.
@@ -240,7 +241,7 @@ const outgoing: Pairs = [
 	["привет как дела|привет как ты", "Hola, ¿cómo andás?"],
 	["как дела красавчик|как ты красавчик", "¿Cómo andás, lindo?"],
 	["нормально|все хорошо|хорошо|все отлично", "Todo bien"],
-	["а ты|а у тебя|а ты как|ты", "¿Y vos?"],
+	["а ты|а у тебя|а ты как", "¿Y vos?"],
 	["спасибо|благодарю", "Gracias"],
 	["давай|ладно|договорились|ок|окей", "Dale"],
 	["да|ага", "Sí"],
@@ -250,8 +251,9 @@ const outgoing: Pairs = [
 	["я шучу|шучу", "Es joda"],
 	["не знаю|хз", "No sé"],
 	["я дома|дома", "Estoy en casa"],
-	["я на работе|работаю|я работаю", "Estoy laburando"],
-	["скучаю от безделья|мне скучно|нечего делать", "Estoy al pedo"],
+	["я на работе", "Estoy en el trabajo"],
+	["скучаю от безделья|мне скучно", "Estoy aburrido"],
+	["нечего делать", "No tengo nada que hacer"],
 	["что ищешь|что ты ищешь|кого ищешь|что тебя интересует", "¿Qué buscás?"],
 	["как пойдет|как получится|по ситуации", "Lo que pinte"],
 	["ищу отношения|ищу серьезные отношения", "Busco algo serio"],
@@ -297,9 +299,11 @@ const outgoing: Pairs = [
 	["как тебе идея|как тебе такой план", "¿Qué te parece el plan?"],
 	["письмо", "carta"],
 	["член клуба", "miembro del club"],
-	["хуй знает|хз вообще|я хз", "Ni idea"],
+	["хуй знает", "Ni puta idea"],
+	["хз вообще|я хз", "Ni idea"],
 	["без резинки не хочу|только в резинке", "Solo con preservativo"],
-	["покажи фото|покажи фотку|скинь фотку", "Mandame una foto"],
+	["покажи фото|покажи фотку", "Mostrame una foto"],
+	["скинь фотку", "Mandame una foto"],
 	["давай увидимся завтра|хочешь встретиться завтра|может завтра встретимся", "¿Te pinta vernos mañana?"],
 	["ты где сейчас|где сейчас", "¿Por dónde andás ahora?"],
 	["как насчет завтра|давай завтра|может завтра", "¿Te pinta mañana?"],
@@ -314,7 +318,8 @@ const outgoing: Pairs = [
 	["я универсал|универсал", "Soy versátil"],
 	["ты актив", "¿Sos activo?"],
 	["ты пассив", "¿Sos pasivo?"],
-	["только с презервативом|всегда с презервативом", "Siempre con preservativo"],
+	["только с презервативом", "Solo con preservativo"],
+	["всегда с презервативом", "Siempre con preservativo"],
 	["без презерватива нет|без презерватива не согласен", "Sin preservativo no"],
 	["не хочу|я не хочу", "No quiero"],
 	["не могу сейчас|сейчас не могу", "Ahora no puedo"],
@@ -373,28 +378,44 @@ const voseo = new Map(Object.entries({
 	tú: "vos", contigo: "con vos", eres: "sos", tienes: "tenés", quieres: "querés",
 	puedes: "podés", haces: "hacés", dices: "decís", sabes: "sabés", vienes: "venís",
 	vives: "vivís", buscas: "buscás", prefieres: "preferís", entiendes: "entendés",
-	sales: "salís", andas: "andás", trabajas: "trabajás", necesitas: "necesitás",
-	piensas: "pensás", quedas: "quedás", llegas: "llegás", envías: "enviás",
-	pasas: "pasás", conoces: "conocés", gustas: "gustás", hablas: "hablás",
+	andas: "andás", trabajas: "trabajás", necesitas: "necesitás",
+	piensas: "pensás", llegas: "llegás", envías: "enviás",
+	conoces: "conocés", gustas: "gustás",
 	sientes: "sentís", duermes: "dormís",
 	dime: "decime", cuéntame: "contame", escríbeme: "escribime",
 	avísame: "avisame", pásame: "pasame", mándame: "mandame", envíame: "mandame",
 	llámame: "llamame", muéstrame: "mostrame", espérame: "esperame",
 	vente: "venite", apartamento: "departamento",
-	muestras: "mostrás", traes: "traés", crees: "creés", vuelves: "volvés",
-	miras: "mirás", llevas: "llevás", tomas: "tomás", comentas: "comentás",
+	traes: "traés", crees: "creés", vuelves: "volvés",
+	llevas: "llevás", comentas: "comentás",
 	recuerdas: "recordás", pareces: "parecés", eliges: "elegís",
 	mándamelo: "mandámelo", enséñame: "mostrame",
 	cuídate: "cuidate", quédate: "quedate", acércate: "acercate",
+	vete: "andate", hazlo: "hacelo", hazme: "haceme",
 	siéntate: "sentate", relájate: "relajate",
 }));
 
 export function argentine(text: string, original = "") {
-	const local = substitute(localizeNouns(text, original), voseo, true);
-	return local.replace(/^(¿?)(ven|mira)(?=\s+(?:aquí|acá|a casa|conmigo|esto|eso)\b|[.!]|$)/iu,
-		(_, sign: string, verb: string) => sign + (verb.toLowerCase() === "ven" ? "Vení" : "Mirá"))
-		.replace(/\b([Pp]ara|[Aa]|[Dd]e|[Pp]or|[Ss]in) ti\b/g, "$1 vos")
-		.replace(/\b([Qq]uerés) (?:quedar|reunirte conmigo)(?=[ ?!.]|$)/g, "$1 que nos veamos");
+	if (useFormalRegister(original, text)) return text;
+	const ambiguous = new Map(Object.entries({
+		sales: "salís", muestras: "mostrás", tomas: "tomás", pasas: "pasás", quedas: "quedás", miras: "mirás", hablas: "hablás",
+	}));
+	const local = adaptProse(text, plain => {
+		const explicit = plain.replace(/\b(tú|vos)(\s+(?:no\s+)?)(sales|muestras|tomas|pasas|quedas|miras|hablas)\b/giu,
+			(_, subject: string, gap: string, verb: string) =>
+				subject + gap + ambiguous.get(verb.toLowerCase()));
+		const interrogative = explicit.replace(/(¿(?:a qué hora|cuándo|qué|por dónde|dónde|cómo)\s+)(sales|tomas|pasas|quedas|miras|hablas)\b/giu,
+			(_, prefix: string, verb: string) => prefix + ambiguous.get(verb.toLowerCase()));
+		// For bare ven/mira, only an affirmative imperative at the start is
+		// unambiguous. Other words might be nouns or third-person verbs.
+		return substitute(localizeNouns(interrogative, original), voseo, true)
+			.replace(/^(¿?)(ven|mira)(?=\s+(?:aquí|acá|a casa|conmigo|esto|eso)\b|[.!]|$)/iu,
+				(_, sign: string, verb: string) => sign + (verb.toLowerCase() === "ven" ? "Vení" : "Mirá"))
+			.replace(/\b([Pp]ara|[Aa]|[Dd]e|[Pp]or|[Ss]in) ti\b/g, "$1 vos")
+			.replace(/\b([Qq]uerés) (?:quedar|reunirte conmigo)(?=[ ?!.]|$)/g, "$1 que nos veamos");
+	});
+	const safe = keepsSpanishMeaningMarkers(text, local) ? local : text;
+	return naturalizeSpanish(safe, original);
 }
 
 export type Piece = { literal: string } | { apple: string };
@@ -421,7 +442,7 @@ export function plan(text: string, reverse: boolean, history: readonly string[] 
 			const first = es.get(expanded.slice(0, -6));
 			if (first) return first + (first.endsWith("?") ? " А ты?" : ", а ты?");
 		}
-		const value = (reverse ? draftPhrase(cleaned) : incomingPhrase(expanded, history))
+		const value = (reverse ? draftPhrase(cleaned) : contextualIncoming(expanded, history) ?? incomingPhrase(expanded, history))
 			?? dictionary.get(cleaned) ?? dictionary.get(expanded);
 		if (!value) return;
 		if (/[?？]\s*$/u.test(part) && !value.endsWith("?")) return (reverse ? "¿" : "") + value + "?";
@@ -430,9 +451,9 @@ export function plan(text: string, reverse: boolean, history: readonly string[] 
 	const exact = direct(text);
 	if (exact) return [{ literal: exact }];
 	if (reverse) text = text.replace(/^привет,\s+(красавчик|милый|малыш|красивый)(?=[,!.?\s]|$)/iu, "привет $1");
-	// Split only if a whole clause is known. Send continuous unknown
-	// sentences to Apple intact, keeping their context and punctuation.
-	const chunks = text.split(/([,;!?\n]+[ \t]*|\.[ \t]+)/u);
+	// Keep outgoing clauses joined across commas and semicolons. Known
+	// standalone sentences still use the dictionary; unknown text stays intact.
+	const chunks = chatChunks(text, reverse);
 	const result: Piece[] = [];
 	let unknown = "";
 	let currentLanguage = "auto";
@@ -440,7 +461,7 @@ export function plan(text: string, reverse: boolean, history: readonly string[] 
 		if (!unknown) return;
 		const english = !reverse && language(unknown, history) === "en";
 		const source = reverse ? normalizeRussian(unknown) :
-			normalizeIncoming(english ? unknown : substitute(unknown, abbreviations), english, intimateContext(history));
+			normalizeIncoming(english ? unknown : adaptProse(unknown, plain => substitute(plain, abbreviations)), english, intimateContext(history));
 		if (/\p{L}/u.test(source)) {
 			const tail = source.length - source.trimEnd().length;
 			result.push({ apple: source.trimEnd() });
