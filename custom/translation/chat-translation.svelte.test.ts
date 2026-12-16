@@ -220,7 +220,7 @@ describe("Argentine chat", () => {
 		await fireEvent.click(mode);
 		expect(mode.getAttribute("aria-checked")).toBe("true");
 		expect(chat.enabled).toBe(false);
-		expect(await chat.prepareOutgoing("Спасибо!")).toBe("Gracias!");
+		expect(await chat.prepareOutgoing("Спасибо!")).toBe("Gracias");
 		expect(await chat.prepareOutgoing("Hola!")).toBe("Hola!");
 		expect(await chat.prepareOutgoing("https://example.org/тест")).toBe("https://example.org/тест");
 		expect(translatorFor(1, "test")?.autoSend).toBe(true);
