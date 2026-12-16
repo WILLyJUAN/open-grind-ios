@@ -60,14 +60,16 @@ edit(message, '{:else if message.type === "Video" || message.type === "PrivateVi
 				messageId={message.messageId} delivered={status !== "pending" && status !== "error"} />
 		{:else if message.type === "Video" || message.type === "PrivateVideo"}''')
 
-copy("voice_tools.rs", native / "src/voice_tools.rs")
+copy("voice_tools.rs", native / "src/upload/voice_tools.rs")
+edit(native / "src/upload/mod.rs", "pub(crate) mod bytes;", '''pub(crate) mod bytes;
+#[cfg(target_os = "ios")]
+pub(crate) mod voice_tools;''')
 lib = native / "src/lib.rs"
-edit(lib, "mod chat_translation;", "mod chat_translation;\n#[cfg(target_os = \"ios\")]\nmod voice_tools;")
 edit(lib, "chat_translation::translate_chat,", '''chat_translation::translate_chat,
             #[cfg(target_os = "ios")]
-            voice_tools::voice_tool,
+            upload::voice_tools::voice_tool,
             #[cfg(target_os = "ios")]
-            voice_tools::upload_voice_message,''')
+            upload::voice_tools::upload_voice_message,''')
 copy("VoiceTools.swift", apple / "Sources/open-grind/VoiceTools.swift")
 main = apple / "Sources/open-grind/main.mm"
 edit(main, "void og_register_chat_translation(decltype(&og_chat_translate));", '''void og_register_chat_translation(decltype(&og_chat_translate));
