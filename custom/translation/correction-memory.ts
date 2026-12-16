@@ -31,7 +31,9 @@ export function readCorrections(storage: StorageLike, key: string, now = Date.no
 		if (!Array.isArray(rows)) return [];
 		const unique = new Map<string, Correction>();
 		for (const row of rows) {
-			if (!row || typeof row.source !== "string" || typeof row.target !== "string"
+			if (!row || typeof row !== "object" || !("source" in row)
+				|| !("target" in row) || !("savedAt" in row)) continue;
+			if (typeof row.source !== "string" || typeof row.target !== "string"
 				|| typeof row.savedAt !== "number" || !Number.isFinite(row.savedAt)
 				|| row.savedAt > now || row.savedAt < now - MAX_AGE
 				|| !valid(row.source, row.target)) continue;
