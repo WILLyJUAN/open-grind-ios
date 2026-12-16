@@ -2,7 +2,10 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/sv
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { language, preceding } from "./chat-language.ts";
 import { argentine, plan } from "./rioplatense.ts";
-import { translatorFor } from "./chat-translation.svelte.ts";
+import { translatorFor, translationLabels } from "./chat-translation.svelte.ts";
+import { adaptationCases, anchorCases } from "./rioplatense-v2.cases.ts";
+import { chatChunks, contextualIncoming, keepsSourceAnchors, keepsSpanishMeaningMarkers } from "./rioplatense-v2.ts";
+import { correctionKey, saveCorrection, readCorrections, findCorrection } from "./correction-memory.ts";
 import TranslationFixture from "./TranslationFixture.svelte";
 
 const { invoke, error } = vi.hoisted(() => ({ invoke: vi.fn(), error: vi.fn() }));
@@ -262,5 +265,83 @@ describe("Argentine chat", () => {
 		await delayed.promise;
 		await new Promise(resolve => setTimeout(resolve, 0));
 		expect(draft.value).toBe("Поменял планы");
+	});
+});
+
+// Rioplatense V2: deterministic adaptation against synthetic Apple outputs;
+// the actual native translator must still be evaluated on a real phone.
+describe("Rioplatense V2", () => {
+	it.each(adaptationCases)("adapts %s without inventing tone", (source, apple, expected) => {
+		expect(argentine(apple, source)).toBe(expected);
+	});
+	it.each(anchorCases)("retains protected content in %s", (source, apple, anchor) => {
+		const output = argentine(apple, source);
+		expect(output.endsWith(anchor)).toBe(true);
+		expect(keepsSpanishMeaningMarkers(apple, output)).toBe(true);
+		expect(keepsSourceAnchors(source, output)).toBe(true);
+	});
+	it("keeps an unknown Russian sentence together across commas", () => {
+		expect(plan("Да, я бы хотел поговорить с тобой", true))
+			.toEqual([{ apple: "Да, я бы хотел поговорить с тобой" }]);
+		expect(chatChunks('Смотри "https://test.example/a?x=1", @usuario, в 12:30.', true))
+			.toEqual(['Смотри "https://test.example/a?x=1", @usuario, в 12:30', ".", ""]);
+	});
+	it("does not turn nouns into verbs, change formal register or modify quoted content", () => {
+		expect(argentine("Las muestras de sales minerales son caras.", "Образцы минеральных солей дорогие"))
+			.toBe("Las muestras de sales minerales son caras.");
+		expect(argentine('Dijo "Tú tienes que venir" y tú sabes.', "Он сказал, что ты знаешь"))
+			.toBe('Dijo "Tú tienes que venir" y vos sabés.');
+		expect(argentine("¿Usted quiere venir?", "Вы хотите приехать?"))
+			.toBe("¿Usted quiere venir?");
+	});
+	it("local incoming context is used only for an applicable previous message", () => {
+		expect(contextualIncoming("a ver yo", ["Vamos a comprobar mi traductor"])).toBe("Дай я попробую");
+		expect(contextualIncoming("a ver yo", ["¿Qué hacés?"])).toBeUndefined();
+		expect(contextualIncoming("no se ve natural", ["Te mandé una foto"])).toBeUndefined();
+	});
+	it("blocks automatic dispatch if an external anchor disappears", async () => {
+		const chat = enabled();
+		chat.toggleAutoSend();
+		invoke.mockResolvedValueOnce(["Te espero a las 15:00."]);
+		expect(await chat.prepareOutgoing("Я жду тебя в 15:30.")).toBeNull();
+		expect(error).toHaveBeenCalledWith(translationLabels().anchorMismatch);
+		expect(keepsSpanishMeaningMarkers("No voy.", "Voy.")).toBe(false);
+		expect(keepsSourceAnchors("Привет 🇦🇷", "Hola")).toBe(false);
+	});
+	it("only remembers an explicitly saved complete correction for the same account/chat and original", async () => {
+		const chat = enabled();
+		expect(chat.rememberCorrection("Я скоро приду", "Ya llego")).toBe(true);
+		expect(chat.correctionCount).toBe(1);
+		expect(await chat.translate("Я скоро приду", true)).toBe("Ya llego");
+		expect(invoke).not.toHaveBeenCalled();
+		const other = translatorFor(2, "chat")!;
+		other.toggle();
+		invoke.mockResolvedValueOnce(["Llegaré pronto."]);
+		expect(await other.translate("Я скоро приду", true)).toBe("Llegaré pronto.");
+		expect(chat.rememberCorrection("Я приду в 12:30", "Voy a las 13:30")).toBe(false);
+		expect(chat.forgetCorrections()).toBe(true);
+		expect(chat.correctionCount).toBe(0);
+	});
+	it("saves an edited draft only after the user taps remember", async () => {
+		const chat = enabled();
+		render(TranslationFixture, { chat });
+		const draft = screen.getByRole<HTMLTextAreaElement>("textbox");
+		await fireEvent.input(draft, { target: { value: "Хочешь встретиться сегодня?" } });
+		await fireEvent.click(screen.getByRole("button", { name: "Перевести на 🇦🇷" }));
+		await waitFor(() => expect(draft.value).toBe("¿Te pinta vernos hoy?"));
+		await fireEvent.input(draft, { target: { value: "¿Nos vemos hoy?" } });
+		expect(chat.correctionCount).toBe(0);
+		await fireEvent.click(screen.getByRole("button", { name: "Запомнить исправленный перевод" }));
+		expect(chat.correctionCount).toBe(1);
+		expect(await chat.translate("Хочешь встретиться сегодня?", true)).toBe("¿Nos vemos hoy?");
+	});
+	it("expires preferences and caps local storage", () => {
+		const key = correctionKey("1:chat");
+		const now = Date.now();
+		expect(saveCorrection(localStorage, key, "Приду", "Voy", now)).toBe(true);
+		expect(findCorrection(localStorage, key, "Приду", now + 91 * 86400000)).toBeUndefined();
+		expect(findCorrection(localStorage, key, "Я приду", now)).toBeUndefined();
+		for (let i = 0; i < 60; i++) expect(saveCorrection(localStorage, key, "Номер " + i, "Número " + i, now + i + 1)).toBe(true);
+		expect(readCorrections(localStorage, key, now + 61)).toHaveLength(50);
 	});
 });

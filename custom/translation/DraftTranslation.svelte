@@ -1,29 +1,41 @@
 <script lang="ts">
+	import { untrack } from "svelte";
 	import TranslateIcon from "phosphor-svelte/lib/TranslateIcon";
-	import { useTranslation, translationLabels } from "./chat-translation.svelte.ts";
+	import { useTranslation, translationLabels, type ChatTranslation } from "./chat-translation.svelte.ts";
 
 	let { value = $bindable(""), disabled }: { value: string; disabled: boolean } = $props();
 	const read = useTranslation();
 	const chat = $derived(read());
 	const labels = $derived(translationLabels());
-	let undo = $state<{ before: string; after: string } | null>(null);
+	let review = $state<{ before: string; after: string; chat: ChatTranslation } | null>(null);
+	let notice = $state("");
 	let busy = $state(false);
 	let version = 0;
+	const canSave = $derived(review !== null && review.chat === chat && value.trim() !== review.after.trim());
+
+	function hasRussian(text: string) {
+		return /[а-яё]/iu.test(text.replace(/(?:https?:\/\/|www\.)\S+|[@#]\S+/giu, ""));
+	}
 
 	$effect(() => {
 		const source = value;
 		const current = chat;
 		const enabled = current?.enabled;
-		if (!enabled || undo?.after !== source) undo = null;
+		const previous = untrack(() => review);
+		if (!enabled || !source.trim() || (previous && (previous.chat !== current ||
+			(source !== previous.after && hasRussian(source))))) {
+			review = null;
+		}
 		busy = false;
+		notice = "";
 		return () => { version++; };
 	});
 
 	async function translate() {
 		if (busy || !chat?.enabled || disabled) return;
-		if (undo && value === undo.after) {
-			value = undo.before;
-			undo = null;
+		if (review && review.chat === chat) {
+			value = review.before;
+			review = null;
 			return;
 		}
 		const request = version;
@@ -34,8 +46,27 @@
 		if (request !== version) return;
 		busy = false;
 		if (!after || disabled || current !== chat || !current.enabled || before !== value) return;
-		undo = { before, after };
+		review = { before, after, chat: current };
 		value = after;
+	}
+
+	function remember() {
+		if (disabled || busy || !review || review.chat !== chat || !canSave) return;
+		const current = review;
+		if (!current.chat.rememberCorrection(current.before, value)) {
+			notice = labels.correctionFailed;
+			return;
+		}
+		// The correction was explicitly saved for this exact original, not
+		// learned automatically from unrelated edits or sending a message.
+		// Clearing review prevents a stale association with a later draft.
+		review = null;
+		notice = labels.correctionSaved;
+	}
+
+	function forget() {
+		if (disabled || !chat || !confirm(labels.clearConfirm)) return;
+		notice = chat.forgetCorrections() ? labels.correctionsCleared : labels.correctionFailed;
 	}
 </script>
 
@@ -47,12 +78,23 @@
 			disabled={disabled} onpointerdown={(event) => event.preventDefault()} onclick={() => chat?.toggleAutoSend()}>
 			<span aria-hidden="true">🇦🇷</span> {labels.autoSend}
 		</button>
-		{#if chat.enabled && (undo || /[а-яё]/i.test(value))}
+		{#if chat.enabled && (review || hasRussian(value))}
 			<button type="button" class="flex min-h-11 items-center gap-2 self-end rounded-full bg-popover px-3 text-sm font-medium"
 				disabled={disabled || busy} aria-busy={busy} onpointerdown={(event) => event.preventDefault()}
 				onclick={translate}>
-				<TranslateIcon class="size-5" />{busy ? "…" : undo ? labels.undo : labels.translate}
+				<TranslateIcon class="size-5" />{busy ? "…" : review ? labels.undo : labels.translate}
 			</button>
 		{/if}
+		{#if chat.enabled && canSave}
+			<button type="button" class="min-h-11 rounded-full bg-primary px-3 text-xs font-semibold text-primary-foreground"
+				disabled={disabled || busy} onpointerdown={(event) => event.preventDefault()} onclick={remember}>
+				{labels.saveCorrection}
+			</button>
+		{/if}
+		{#if chat.correctionCount > 0}
+			<button type="button" class="min-h-9 px-2 text-xs text-muted-foreground underline"
+				disabled={disabled || busy} onclick={forget}>{labels.clearCorrections} ({chat.correctionCount})</button>
+		{/if}
+		{#if notice}<span role="status" class="w-full text-right text-xs text-muted-foreground">{notice}</span>{/if}
 	</div>
 {/if}
