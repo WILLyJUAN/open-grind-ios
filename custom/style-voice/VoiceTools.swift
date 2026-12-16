@@ -52,6 +52,11 @@ private final class VoiceTools {
     }
 
     func handle(_ action: String, _ payload: [String: Any], _ id: UInt64, _ reply: @escaping VoiceToolsReply) async {
+        if action == "power" {
+            let info = ProcessInfo.processInfo
+            answer(id, reply, ["constrained": info.isLowPowerModeEnabled || info.thermalState != .nominal])
+            return
+        }
         if action == "theme" {
             let light = payload["light"] as? Bool ?? false
             for scene in UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }) {

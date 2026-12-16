@@ -52,13 +52,17 @@ jobs:
       - name: Apply custom grid and offline album gallery
         run: |
           python3 custom/apply.py source
-          python3 custom/swipes/apply.py source
           cmp custom/nearby.check.ts source/src/lib/grid/nearby.check.ts
           rm source/src/lib/grid/nearby.check.ts
           git -C source diff --check
           git -C source diff --stat
           git -C source add -- src/lib/grid/grid-state.svelte.ts src/lib/grid/nearby.ts 'src/routes/(protected)/(navbar)/(root)/+page.svelte' 'src/routes/(protected)/(navbar)/(root)/Grid.svelte'
           git -C source diff --cached --check
+          # The removed optional modes must not leave routes, imports or entry points.
+          if git -C source grep -n -E 'SwipeDeck|rememberVisibleVisitors|/visitor-history|opened-visitor-history' -- src; then
+            echo "Retired feature reference remains"
+            exit 1
+          fi
           git -C source -c user.name='Custom build' -c user.email='custom-build@users.noreply.github.com' -c commit.gpgsign=false commit -m 'Apply custom grid and offline album gallery'
           test -z "$(git -C source status --porcelain)"
 
@@ -91,7 +95,7 @@ jobs:
             test -f src-tauri/.patched/http2/Cargo.toml
             cargo metadata --locked --format-version 1 --manifest-path src-tauri/Cargo.toml > /dev/null
             bun run check
-            bun x vitest run src/lib/chat/album-cache.test.ts src/lib/components/album chat-attachments.test.ts ChatQuickActions.svelte.test.ts preferences.svelte.test.ts conversation-state-paging.svelte.test.ts history-anchor.test.ts visitor-history.test.ts tab-reselect.test.ts swipe-deck chat-translation.svelte.test.ts style-voice.test.ts
+            bun x vitest run src/lib/chat/album-cache.test.ts src/lib/components/album chat-attachments.test.ts ChatQuickActions.svelte.test.ts preferences.svelte.test.ts conversation-state-paging.svelte.test.ts history-anchor.test.ts tab-reselect.test.ts chat-translation.svelte.test.ts style-voice.test.ts
             bun run build
           '
           git diff --exit-code

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { normalizeStyle, STYLES } from "#lib/app-data/custom-style.ts";
+import { normalizeStyle, STYLES, removeRetiredPreferences } from "#lib/app-data/custom-style.ts";
 import { formatVoiceTime, voiceContentType, MAX_RECORD_SECONDS } from "./voice-tools.ts";
 
 describe("custom style and voice helpers", () => {
@@ -18,4 +18,16 @@ describe("custom style and voice helpers", () => {
 		expect(voiceContentType("audio/aac")).toBe("audio/aac");
 		expect(voiceContentType(null)).toBe("audio/mp4");
 	});
+});
+
+
+it("removes only state from the two retired features", () => {
+	const map = new Map([["swipe-profiles:v1:12", "a"], ["open-grind:opened-view-profiles:v1:12", "b"], ["open-grind:opened-view-profiles:v1:12:cutoff", "1"],
+		["open-grind:visual-style:v1", "social"], ["open-grind:translate:v1:12:chat", "1"]]);
+	removeRetiredPreferences({
+		get length() { return map.size; },
+		key: (i) => [...map.keys()][i] ?? null,
+		removeItem: (key) => { map.delete(key); },
+	});
+	expect([...map.keys()]).toEqual(["open-grind:visual-style:v1", "open-grind:translate:v1:12:chat"]);
 });

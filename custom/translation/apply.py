@@ -36,7 +36,10 @@ edit(screen, "let composerHeight = $state(0);", '''const translator = $derived(
 	provideTranslation(() => translator);
 	$effect(() => {
 		const current = translator;
-		return () => current?.clear();
+		const visibility = () => current?.setForeground(!document.hidden);
+		visibility();
+		document.addEventListener("visibilitychange", visibility);
+		return () => { document.removeEventListener("visibilitychange", visibility); current?.clear(); };
 	});
 
 	let composerHeight = $state(0);''')

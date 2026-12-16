@@ -51,3 +51,21 @@ it("restores a keyed row replaced during a page update", () => {
 	expect(f.measure().top).toBe(before);
 	stop();
 });
+
+
+it("does not fight an active reading gesture", () => {
+	const f = fixture();
+	const stop = keepHistoryAnchor(f.scroller, () => f.insert(100), () => {}, { shouldCompensate: () => false });
+	expect(f.scroller.scrollTop).toBe(100);
+	stop();
+});
+
+it("does not guess a scroll position when an existing row disappears", () => {
+	const f = fixture();
+	const stop = keepHistoryAnchor(f.scroller, () => {
+		f.row.remove();
+		f.insert(100);
+	}, () => {}, { prepend: true });
+	expect(f.scroller.scrollTop).toBe(100);
+	stop();
+});

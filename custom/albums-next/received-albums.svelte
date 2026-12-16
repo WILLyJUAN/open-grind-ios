@@ -271,7 +271,7 @@ async function openSaved(album: LocalAlbum) {
 								<button type="button" class="block w-full text-start" disabled={!!pending} onclick={() => void openSaved(album)}>
 									<div class="relative mb-2 grid aspect-square place-items-center overflow-hidden rounded-2xl bg-secondary">
 										{#if album.items[0]}
-											<img src={album.items.find((item) => !item.video)?.src ?? album.items[0].src} alt="" class="absolute inset-0 size-full object-cover" />
+											<img loading="lazy" decoding="async" src={album.items.find((item) => !item.video)?.src ?? album.items[0].src} alt="" class="absolute inset-0 size-full object-cover" />
 										{:else}
 											<ImagesIcon size={36} />
 										{/if}

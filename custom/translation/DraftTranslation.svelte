@@ -3,13 +3,14 @@
 	import TranslateIcon from "phosphor-svelte/lib/TranslateIcon";
 	import { useTranslation, translationLabels, type ChatTranslation } from "./chat-translation.svelte.ts";
 
-	let { value = $bindable(""), disabled }: { value: string; disabled: boolean } = $props();
+	let { value = $bindable(""), disabled, compact = false }: { value: string; disabled: boolean; compact?: boolean } = $props();
 	const read = useTranslation();
 	const chat = $derived(read());
 	const labels = $derived(translationLabels());
 	let review = $state<{ before: string; after: string; chat: ChatTranslation } | null>(null);
 	let notice = $state("");
 	let busy = $state(false);
+	let expanded = $state(false);
 	let version = 0;
 	const canSave = $derived(review !== null && review.chat === chat && value.trim() !== review.after.trim());
 
@@ -70,8 +71,14 @@
 	}
 </script>
 
+{#snippet controls()}
 {#if chat}
 	<div class="flex flex-wrap items-center justify-end gap-1">
+		{#if compact}
+			<button type="button" role="switch" aria-checked={chat.enabled}
+				class="flex min-h-9 items-center gap-1.5 rounded-full px-3 text-xs font-medium"
+				disabled={disabled} onclick={() => chat?.toggle()}>{labels.toggle} {chat.enabled ? "✓" : "○"}</button>
+		{/if}
 		<button type="button" role="switch" aria-checked={chat.autoSend} aria-label={labels.autoSend}
 			class={["flex min-h-9 items-center gap-1.5 rounded-full px-3 text-xs font-medium",
 				chat.autoSend ? "bg-primary text-primary-foreground" : "bg-popover text-muted-foreground"]}
@@ -97,4 +104,22 @@
 		{/if}
 		{#if notice}<span role="status" class="w-full text-right text-xs text-muted-foreground">{notice}</span>{/if}
 	</div>
+{/if}
+{/snippet}
+
+{#if compact && chat}
+	<div data-og-translation-control>
+		<button type="button" data-og-translate-button data-og-autosend={chat.autoSend}
+			aria-label={labels.toggle} aria-expanded={expanded} {disabled}
+			onpointerdown={(event) => event.preventDefault()} onclick={() => expanded = !expanded}>
+			<TranslateIcon size={23} weight={chat.enabled || chat.autoSend ? "fill" : "regular"} />
+		</button>
+		{#if expanded}
+			<div data-og-translation-popover>
+				{@render controls()}
+			</div>
+		{/if}
+	</div>
+{:else}
+	{@render controls()}
 {/if}

@@ -47,7 +47,7 @@ extern "C" fn voice_reply(id: u64, response: *const c_char) {
 
 #[tauri::command]
 pub async fn voice_tool(action: String, payload: Value) -> Result<Value, &'static str> {
-    if !matches!(action.as_str(), "start" | "level" | "stop" | "cancel" | "transcribe" | "theme") {
+    if !matches!(action.as_str(), "start" | "level" | "stop" | "cancel" | "transcribe" | "theme" | "power") {
         return Err("invalid");
     }
     let json = serde_json::to_vec(&serde_json::json!({ "action": action, "payload": payload }))

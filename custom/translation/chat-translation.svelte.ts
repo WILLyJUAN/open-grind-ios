@@ -56,8 +56,11 @@ export function translatorFor(owner: number, conversation: string, messages?: Me
 	return new ChatTranslation("open-grind:translate:v1:" + owner + ":" + conversation, messages);
 }
 
+const inForeground = () => typeof document === "undefined" || !document.hidden;
+
 type Entry = { source: Source; text: string; done: (text: string | null) => void };
 export class ChatTranslation {
+	foreground = $state(inForeground());
 	enabled = $state(false);
 	autoSend = $state(false);
 	correctionCount = $state(0);
@@ -133,6 +136,11 @@ export class ChatTranslation {
 		return result;
 	}
 
+	setForeground(visible: boolean) {
+		this.foreground = visible;
+		if (!visible) this.clear();
+	}
+
 	clear() {
 		this.#epoch++;
 		this.#failed.clear();
@@ -142,7 +150,7 @@ export class ChatTranslation {
 
 	async translate(text: string, reverse = false, messageId?: string): Promise<string | null> {
 		const epoch = this.#epoch;
-		if ((!this.enabled && !(reverse && this.autoSend)) || !text.trim()) return null;
+		if (!inForeground() || (!this.enabled && !(reverse && this.autoSend)) || !text.trim()) return null;
 		if (!reverse && !/[a-záéíóúñü]/i.test(text.replace(/(?:https?:\/\/|www\.)\S+|[@#]\S+/gi, ""))) return null;
 		if (reverse) {
 			try {
@@ -176,7 +184,7 @@ export class ChatTranslation {
 		const key = source + ":" + text;
 		const cached = this.#cache.get(key);
 		if (cached) return cached;
-		if (this.#failed.has(source)) return null;
+		if (!inForeground() || this.#pending.length >= 48 || this.#failed.has(source)) return null;
 		const result = new Promise<string | null>(done => this.#pending.push({ text, source, done }));
 		this.#cache.set(key, result);
 		if (this.#cache.size > 120) this.#cache.delete(this.#cache.keys().next().value!);
@@ -188,7 +196,7 @@ export class ChatTranslation {
 	}
 
 	async #drain() {
-		while (this.#pending.length) {
+		while (this.#pending.length && inForeground()) {
 			const source = this.#pending[0]!.source;
 			// Apple sessions require a single language. When a line has no
 			// reliable hint, ask NaturalLanguage about just that line on iOS.
@@ -196,19 +204,23 @@ export class ChatTranslation {
 			const limit = source === "auto" ? 1 : 12;
 			while (batch.length < limit && this.#pending[0]?.source === source)
 				batch.push(this.#pending.shift()!);
-			const values = this.#failed.has(source) ? [] : await this.#send(batch.map(item => item.text), source, this.#epoch);
-			batch.forEach((entry, i) => entry.done(values[i] ?? null));
+			const epoch = this.#epoch;
+			const values = this.#failed.has(source) ? [] : await this.#send(batch.map(item => item.text), source, epoch);
+			batch.forEach((entry, i) => entry.done(epoch === this.#epoch ? values[i] ?? null : null));
 		}
+		if (!inForeground()) this.clear();
 		this.#busy = false;
 	}
 
 	async #send(texts: string[], source: Source, epoch: number): Promise<string[]> {
+		if (!inForeground() || epoch !== this.#epoch) return [];
 		try {
 			const result = await invoke<string[]>("translate_chat", { texts, source });
+			if (!inForeground() || epoch !== this.#epoch) return [];
 			if (result.length !== texts.length || result.some(s => !s.trim())) throw new Error();
 			return result;
 		} catch (reason) {
-			if (epoch === this.#epoch && !this.#failed.has(source)) {
+			if (inForeground() && epoch === this.#epoch && !this.#failed.has(source)) {
 				if (source !== "ru") this.#failed.add(source); // don't repeat a dismissed download prompt on every bubble
 				const labels = translationLabels();
 				toast.error(reason === "unsupported" ? labels.unsupported : labels.error);

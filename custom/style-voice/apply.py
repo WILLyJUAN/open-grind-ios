@@ -30,8 +30,8 @@ copy("StyleSetting.svelte", display / "StyleSetting.svelte")
 edit(display / "+page.svelte", '<script lang="ts">', '<script lang="ts">\n\timport StyleSetting from "./StyleSetting.svelte";')
 edit(display / "+page.svelte", "<UnitsSetting />", "<StyleSetting />\n<UnitsSetting />")
 layout = root / "src/routes/+layout.svelte"
-edit(layout, 'import "../layout.css";', 'import "../layout.css";\n\timport { applyStyle, storedStyle } from "#lib/app-data/custom-style.ts";')
-edit(layout, "onMount(() => {", "onMount(() => {\n\t\tapplyStyle(storedStyle());")
+edit(layout, 'import "../layout.css";', 'import "../layout.css";\n\timport { applyStyle, storedStyle, removeRetiredPreferences, startPowerPolicy } from "#lib/app-data/custom-style.ts";')
+edit(layout, "onMount(() => {", "onMount(startPowerPolicy);\n\tonMount(() => {\n\t\tapplyStyle(storedStyle());\n\t\ttry { removeRetiredPreferences(localStorage); } catch { /* storage unavailable */ }")
 css = root / "src/layout.css"
 changes[css] = read(css).rstrip() + "\n\n" + (here / "themes.css").read_text(encoding="utf-8")
 
@@ -106,3 +106,4 @@ print("Applied optional themes and iOS voice recording / transcription.")
 
 # Keep the UI redesign separate from the voice bridge and all message operations.
 subprocess.run([sys.executable, str(here / "chat-layout.py"), str(root)], check=True)
+subprocess.run([sys.executable, str(here / "performance-ui-v3.py"), str(root)], check=True)

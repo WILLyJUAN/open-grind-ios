@@ -41,11 +41,13 @@ public func translateChat(_ json: UnsafePointer<CChar>, _ mode: UInt8,
         let target = Locale.Language(identifier: code == "ru" ? "es" : "ru")
         let configuration: TranslationSession.Configuration
         if #available(iOS 26.4, *) {
+            let power = ProcessInfo.processInfo
+            let constrained = power.isLowPowerModeEnabled || power.thermalState != .nominal
             let availability = LanguageAvailability(preferredStrategy: .highFidelity)
             let status = await availability.status(from: source, to: target)
             let strategy: TranslationSession.Strategy
             switch status {
-            case .installed, .supported: strategy = .highFidelity
+            case .installed, .supported: strategy = constrained ? .lowLatency : .highFidelity
             default: strategy = .lowLatency
             }
             configuration = .init(source: source, target: target, preferredStrategy: strategy)
@@ -62,6 +64,7 @@ private final class ChatTranslationJob {
     let id: UInt64
     private var reply: ChatTranslationReply?
     private weak var host: UIViewController?
+    private var backgroundObserver: NSObjectProtocol?
 
     init(id: UInt64, reply: @escaping ChatTranslationReply) {
         self.id = id
@@ -99,6 +102,9 @@ private final class ChatTranslationJob {
         controller.view.accessibilityElementsHidden = true
         parent.view.addSubview(controller.view)
         controller.didMove(toParent: parent)
+        backgroundObserver = NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.finish(nil) }
+        }
         DispatchQueue.main.asyncAfter(deadline: .now() + 180) { [weak self] in
             self?.finish(nil)
         }
@@ -107,6 +113,8 @@ private final class ChatTranslationJob {
     private func finish(_ result: String?) {
         guard let callback = reply else { return }
         reply = nil
+        if let observer = backgroundObserver { NotificationCenter.default.removeObserver(observer) }
+        backgroundObserver = nil
         host?.willMove(toParent: nil)
         host?.view.removeFromSuperview()
         host?.removeFromParent()

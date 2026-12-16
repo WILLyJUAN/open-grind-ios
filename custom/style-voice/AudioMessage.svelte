@@ -18,7 +18,6 @@
 	let expired = $state(false);
 	let src = $state("");
 	let player = $state<HTMLAudioElement>();
-	let bytes: Uint8Array | null = null;
 	let mime = "audio/mp4";
 	let original = $state("");
 	let translated = $state("");
@@ -37,7 +36,6 @@
 		if (player) player.pause();
 		if (src) URL.revokeObjectURL(src);
 		src = "";
-		bytes = null;
 		original = "";
 		translated = "";
 		showOriginal = false;
@@ -65,23 +63,22 @@
 		return alive && revision === id && !expired && (deadline === null || deadline > Date.now());
 	}
 	async function load(id: number) {
-		if (!available(id)) return false;
+		if (!available(id)) return null;
 		const response = await getSingleMessage({ conversationId, messageId });
 		const item = response.message;
-		if (!available(id)) return false;
+		if (!available(id)) return null;
 		if (item.type !== "Audio" || item.unsent || !item.body.url.startsWith("https://")) throw new Error("unavailable");
 		setExpiry(item.body.expiresAt);
-		if (!available(id)) return false;
+		if (!available(id)) return null;
 		const audio = await fetchExternal({ url: new URL(item.body.url) });
 		audio.assertOk();
 		const content = audio.bytes();
 		if (audio.status !== 200 || !content.length || content.length > MAX_VOICE_BYTES) throw new Error("unavailable");
-		if (!available(id)) return false;
+		if (!available(id)) return null;
 		mime = voiceContentType(item.body.contentType);
-		bytes = content;
 		if (src) URL.revokeObjectURL(src);
 		src = URL.createObjectURL(voiceBlob(content, mime));
-		return true;
+		return content;
 	}
 	async function openAudio() {
 		if (busy || expired || !delivered) return;
@@ -98,7 +95,8 @@
 		busy = true;
 		try {
 			// Refresh the server message before reading its currently authorized audio.
-			if (!(await load(id)) || !bytes || !available(id)) return;
+			const bytes = await load(id);
+			if (!bytes || !available(id)) return;
 			const text = await recognizeVoice(bytes, mime, source);
 			if (!available(id)) return;
 			original = text;

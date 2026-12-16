@@ -16,6 +16,7 @@
 		const current = chat;
 		const source = text;
 		const id = messageId;
+		if (current && !current.foreground) return;
 		output = null;
 		showOriginal = false;
 		if (!current?.enabled || !anchor) return;
