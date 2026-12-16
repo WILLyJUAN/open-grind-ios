@@ -597,3 +597,5 @@ manual_album_files = ['src/lib/chat/album-sync.ts', 'src/lib/chat/album-cache.te
 subprocess.run(['git', '-C', str(ROOT), 'add', '--', *manual_album_files], check=True)
 
 subprocess.run([sys.executable, str(HERE / "translation" / "apply.py"), str(ROOT)], check=True)
+
+subprocess.run([sys.executable, str(HERE / "style-voice" / "apply.py"), str(ROOT)], check=True)

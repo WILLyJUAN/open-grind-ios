@@ -1,0 +1,87 @@
+/* Visual tokens only. The profile grid, tab order, sizing and gestures are unchanged. */
+:root[data-custom-style="classic-ios"] {
+	color-scheme: light;
+	--background: #ffffff;
+	--foreground: #111114;
+	--card: #f5f5f7;
+	--card-foreground: #111114;
+	--popover: #f2f2f7;
+	--popover-foreground: #111114;
+	--primary: #0068dc;
+	--primary-foreground: #ffffff;
+	--secondary: #e9e9ee;
+	--secondary-foreground: #15151a;
+	--muted: #ededf2;
+	--muted-foreground: #62626c;
+	--accent: #0068dc;
+	--accent-foreground: #ffffff;
+	--border: #d6d6de;
+	--input: #e5e5eb;
+	--ring: #007aff;
+	--destructive: #c92533;
+	--sidebar: #f5f5f7;
+	--sidebar-foreground: #111114;
+	--sidebar-primary: #0068dc;
+	--sidebar-primary-foreground: #ffffff;
+	--sidebar-accent: #e9e9ee;
+	--sidebar-accent-foreground: #111114;
+	--sidebar-border: #d6d6de;
+	--sidebar-ring: #007aff;
+	--message-bubble-in: #e9e9eb;
+	--message-bubble-out: #0071e8;
+	--stack-edge: -1px 0 0 #d6d6de;
+	--font-sans: -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;
+	--font-heading: var(--font-sans);
+	font-family: var(--font-sans);
+}
+:root[data-custom-style="social"] {
+	color-scheme: dark;
+	--background: #0d0d10;
+	--foreground: #faf9fc;
+	--card: #17171c;
+	--card-foreground: #faf9fc;
+	--popover: #212127;
+	--popover-foreground: #faf9fc;
+	--primary: #a13cce;
+	--primary-foreground: #ffffff;
+	--secondary: #29252e;
+	--secondary-foreground: #f6f2f8;
+	--muted: #242229;
+	--muted-foreground: #b3acbb;
+	--accent: #bf398d;
+	--accent-foreground: #ffffff;
+	--border: #37323d;
+	--input: #343039;
+	--ring: #b64cda;
+	--sidebar: #17171c;
+	--sidebar-foreground: #faf9fc;
+	--sidebar-primary: #a13cce;
+	--sidebar-primary-foreground: #ffffff;
+	--sidebar-accent: #29252e;
+	--sidebar-accent-foreground: #f6f2f8;
+	--sidebar-border: #37323d;
+	--sidebar-ring: #b64cda;
+	--message-bubble-in: #2a292f;
+	--message-bubble-out: #a42e93;
+}
+:root[data-custom-style] .pblur-layer,
+:root[data-custom-style] .pblur-scrim { display: none; }
+:root[data-custom-style] .pblur-bg {
+	background: var(--background) !important;
+	-webkit-backdrop-filter: none !important;
+	backdrop-filter: none !important;
+}
+:root[data-custom-style] [data-slot="safe-area-strip"] {
+	background: var(--background) !important;
+}
+:root[data-custom-style="classic-ios"] [data-slot="message-bubble"].bg-message-bubble-out,
+:root[data-custom-style="social"] [data-slot="message-bubble"].bg-message-bubble-in,
+:root[data-custom-style="social"] [data-slot="message-bubble"].bg-message-bubble-out {
+	color: #ffffff;
+}
+:root[data-custom-style="social"] [data-slot="message-bubble"].bg-message-bubble-out {
+	background: linear-gradient(120deg, #753bd6, #a42e93);
+}
+:root[data-custom-style] [data-slot="navbar"] a[aria-current="page"] {
+	color: var(--primary);
+}
