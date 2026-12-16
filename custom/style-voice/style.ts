@@ -1,8 +1,10 @@
 import { invoke } from "@tauri-apps/api/core";
+import { writable } from "svelte/store";
 import { currentPlatform } from "#lib/platform/os.ts";
 
 export const STYLES = ["original", "classic-ios", "social"] as const;
 export type AppStyle = (typeof STYLES)[number];
+export const activeStyle = writable<AppStyle>("original");
 const KEY = "open-grind:visual-style:v1";
 
 export function normalizeStyle(value: unknown): AppStyle {
@@ -13,6 +15,7 @@ export function storedStyle(): AppStyle {
 }
 export function applyStyle(value: AppStyle) {
 	if (typeof document === "undefined") return;
+	activeStyle.set(value);
 	if (value === "original") document.documentElement.removeAttribute("data-custom-style");
 	else document.documentElement.dataset.customStyle = value;
 	document.body.classList.toggle("dark", value !== "classic-ios");

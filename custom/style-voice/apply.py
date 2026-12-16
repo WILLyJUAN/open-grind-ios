@@ -103,3 +103,6 @@ for path, text in changes.items():
     path.write_text(text, encoding="utf-8", newline="\n")
 subprocess.run(["git", "-C", str(root), "add", "--", *[str(path.relative_to(root)) for path in changes]], check=True)
 print("Applied optional themes and iOS voice recording / transcription.")
+
+# Keep the UI redesign separate from the voice bridge and all message operations.
+subprocess.run([sys.executable, str(here / "chat-layout.py"), str(root)], check=True)

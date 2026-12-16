@@ -85,3 +85,394 @@
 :root[data-custom-style] [data-slot="navbar"] a[aria-current="page"] {
 	color: var(--primary);
 }
+
+/* Conversation presentations.  The selectors below do not affect Original.
+ * Shell height and actual scroll clearance match, rather than covering messages. */
+:root[data-custom-style="classic-ios"] {
+	--og-chat-header-height: 112px;
+	--og-chat-gutter: 9px;
+}
+:root[data-custom-style="social"] {
+	--og-chat-header-height: 68px;
+	--og-chat-gutter: 8px;
+}
+:root[data-custom-style] [data-slot="messages-scroller"] {
+	padding-block-start: calc(var(--og-chat-header-height) + 8px);
+	scroll-padding-block-start: calc(var(--og-chat-header-height) + 8px);
+	background: var(--background);
+	padding-inline: var(--og-chat-gutter);
+}
+[data-og-chat-header] {
+	box-sizing: border-box;
+	height: var(--og-chat-header-height);
+	display: grid;
+	align-items: center;
+	padding: 3px 7px;
+	color: var(--foreground);
+	background: var(--background);
+	border-bottom: 1px solid var(--border);
+}
+[data-og-header-back], [data-og-header-profile], [data-og-header-tools] {
+	min-width: 0;
+	display: flex;
+	align-items: center;
+}
+[data-og-header-tools] {
+	justify-content: flex-end;
+	gap: 0;
+}
+[data-og-header-tools] > button {
+	margin-inline: 0;
+	color: var(--primary);
+}
+[data-og-header-tools] > button:focus-visible,
+[data-og-header-back] > a:focus-visible,
+[data-og-composer-tool] button:focus-visible {
+	outline: 2px solid var(--ring);
+	outline-offset: -2px;
+}
+[data-og-chat-header] [data-og-profile-link] {
+	padding: 0;
+	width: 100%;
+	min-width: 0;
+}
+[data-og-chat-header] [data-og-profile-details] {
+	min-width: 0;
+	overflow: hidden;
+}
+[data-og-chat-header] [data-og-profile-details] [data-slot="card-title"] {
+	font-size: 15px;
+	line-height: 1.2;
+	font-weight: 650;
+}
+[data-og-chat-header] [data-og-profile-details] [data-slot="card-description"] {
+	font-size: 11px;
+	line-height: 1.3;
+}
+[data-og-chat-header="classic-ios"] {
+	grid-template-columns: 1fr 1fr;
+	grid-template-rows: 43px 1fr;
+	grid-template-areas: "back tools" "profile profile";
+	padding-block: 0 5px;
+	background: color-mix(in srgb, var(--background) 92%, var(--secondary));
+	box-shadow: 0 1px 6px #172b4810;
+}
+[data-og-chat-header="classic-ios"] [data-og-header-back] {
+	grid-area: back;
+	color: var(--primary);
+}
+[data-og-chat-header="classic-ios"] [data-og-header-tools] { grid-area: tools; }
+[data-og-chat-header="classic-ios"] [data-og-header-profile] {
+	grid-area: profile;
+	justify-content: center;
+	justify-self: center;
+	max-width: 75%;
+}
+[data-og-chat-header="classic-ios"] [data-og-profile-header] {
+	flex-direction: column;
+	gap: 2px;
+	text-align: center;
+}
+[data-og-chat-header="classic-ios"] [data-og-profile-avatar] {
+	width: 34px;
+	height: 34px;
+}
+[data-og-chat-header="classic-ios"] [data-og-profile-details] {
+	align-items: center;
+}
+[data-og-chat-header="classic-ios"] [data-og-profile-details] [data-slot="card-title"] {
+	font-size: 13px;
+}
+[data-og-chat-header="classic-ios"] [data-og-profile-details] [data-slot="card-description"] {
+	font-size: 10px;
+}
+[data-og-chat-header="social"] {
+	grid-template-columns: 44px minmax(0, 1fr) auto;
+	grid-template-areas: "back profile tools";
+	padding-inline: 4px;
+	background: #111116;
+}
+[data-og-chat-header="social"] [data-og-header-back] { grid-area: back; }
+[data-og-chat-header="social"] [data-og-header-profile] { grid-area: profile; }
+[data-og-chat-header="social"] [data-og-header-tools] { grid-area: tools; }
+[data-og-chat-header="social"] [data-og-header-tools] > button {
+	color: var(--foreground);
+	min-inline-size: 44px;
+	width: 44px;
+}
+[data-og-chat-header="social"] [data-og-profile-header] { gap: 8px; }
+[data-og-chat-header="social"] [data-og-profile-avatar] {
+	width: 39px;
+	height: 39px;
+	flex: none;
+	outline: 1.5px solid #b66bdd;
+	outline-offset: 2px;
+}
+@media (max-width: 355px) {
+	[data-og-chat-header="social"] [data-og-profile-avatar] {
+		width: 33px;
+		height: 33px;
+	}
+	[data-og-chat-header="social"] [data-og-profile-header] { gap: 5px; }
+}
+
+/* Distinct composers: the light design places utilities outside the input;
+ * Social puts utilities and the action inside a single capsule. They use the
+ * original attachment/sticker sheets, text input and recording/send controls. */
+[data-og-composer-mode]:not([data-og-composer-mode="original"]) {
+	background: var(--background);
+	padding: 6px 8px 8px;
+	border-top: 1px solid var(--border);
+}
+[data-og-composer] {
+	position: relative;
+	width: 100%;
+	display: grid;
+	align-items: end;
+	min-height: 44px;
+	gap: 4px;
+}
+[data-og-composer="classic-ios"] {
+	grid-template-columns: 44px 36px minmax(0, 1fr);
+}
+[data-og-composer="social"] {
+	grid-template-columns: 44px minmax(0, 1fr);
+	gap: 7px;
+}
+[data-og-composer-field] {
+	min-width: 0;
+	display: flex;
+	align-items: flex-end;
+	border: 1px solid var(--border);
+	border-radius: 22px;
+	overflow: visible;
+	background: var(--background);
+}
+[data-og-composer-field] textarea {
+	flex: 1;
+	width: 0;
+	min-width: 0;
+	background: transparent;
+	border: 0;
+	box-shadow: none;
+	font-size: 16px;
+	padding-inline: 11px !important;
+}
+[data-og-composer-tool] {
+	display: grid;
+	place-items: center;
+	flex: none;
+	width: 40px;
+	min-height: 44px;
+}
+[data-og-composer-tool] [data-slot="composer-attachments-trigger"] {
+	position: static !important;
+}
+[data-og-composer="classic-ios"] [data-og-composer-tool="sticker"] { width: 36px; }
+[data-og-composer="classic-ios"] [data-og-composer-tool="sticker"] button { width: 36px; }
+[data-og-composer-tool] > div:not([data-og-voice-overlay]) { width: 100%; }
+[data-og-composer-tool] button {
+	position: static !important;
+	width: 40px;
+	height: 44px;
+	min-width: 0;
+	padding: 0 !important;
+	border-radius: 50%;
+}
+[data-og-composer-tool] button svg {
+	color: var(--primary);
+}
+[data-og-composer-tool="send"] button[type="submit"] {
+	width: 34px;
+	height: 34px;
+	margin: 5px 3px;
+	color: var(--primary-foreground);
+	background: var(--primary);
+}
+[data-og-composer-tool="send"] button[type="submit"] svg {
+	color: var(--primary-foreground) !important;
+}
+[data-og-composer="classic-ios"] [data-og-composer-tool="attach"] button {
+	background: var(--secondary);
+	color: var(--primary);
+	width: 40px;
+	height: 40px;
+}
+[data-og-composer="social"] [data-og-composer-tool="attach"] button {
+	background: #29252e;
+	width: 40px;
+	height: 40px;
+}
+[data-og-composer="social"] [data-og-composer-field] {
+	background: #201e25;
+	border-color: #34303a;
+}
+[data-og-composer="social"] [data-og-composer-tool] button svg {
+	color: #eae5ee;
+}
+[data-og-composer="social"] [data-og-composer-tool="send"] button[type="submit"] {
+	background: linear-gradient(135deg, #7853d8, #c24593);
+}
+[data-og-composer] [data-og-voice-overlay] {
+	min-height: 44px;
+	border-radius: 22px;
+}
+[data-og-composer] [data-og-voice-overlay] button {
+	width: auto;
+	min-width: 44px;
+	height: auto;
+	padding: 7px 10px !important;
+	border-radius: 16px;
+}
+@media (max-width: 355px) {
+	[data-og-composer="classic-ios"] { grid-template-columns: 40px 32px minmax(0, 1fr); }
+	[data-og-composer-tool] { width: 36px; }
+	[data-og-composer-tool] button { width: 36px; }
+}
+
+/* Chat timeline: different rhythm, grouping, geometry and media aspect.
+ * The message frame keeps all original references for long press, reply,
+ * reaction, access-checked media and keyboard navigation. */
+:root[data-custom-style="classic-ios"] [data-og-message-list] { gap: 3px; }
+:root[data-custom-style="social"] [data-og-message-list] { gap: 3px; }
+:root[data-custom-style="classic-ios"] [data-og-message-row][data-og-first="true"] { margin-top: 9px; }
+:root[data-custom-style="social"] [data-og-message-row][data-og-first="true"] { margin-top: 14px; }
+:root[data-custom-style] [data-og-date] {
+	align-self: center;
+	margin-block: 13px 10px;
+	font-size: 11px;
+	font-weight: 500;
+}
+:root[data-custom-style="social"] [data-og-date] {
+	letter-spacing: .06em;
+	padding: 4px 12px;
+	border-radius: 12px;
+	background: #1a181f;
+}
+:root[data-custom-style] [data-og-frame] {
+	position: relative;
+	min-width: 0;
+}
+:root[data-custom-style="social"] [data-og-frame][data-og-side="in"]:not([data-og-clone="true"]) {
+	padding-inline-start: 42px;
+}
+[data-og-peer-avatar] {
+	position: absolute;
+	inset-inline-start: 3px;
+	bottom: 1px;
+	width: 29px;
+	height: 29px;
+	pointer-events: none;
+	border-radius: 50%;
+	overflow: hidden;
+}
+:root[data-custom-style] [data-slot="message-bubble"] {
+	max-inline-size: min(100%, 330px);
+	font-size: 15px;
+	line-height: 1.4;
+	padding: 8px 12px;
+	border-radius: 18px;
+	overflow-wrap: anywhere;
+}
+:root[data-custom-style="classic-ios"] [data-og-frame]:not([data-og-clone="true"]) [data-slot="message-bubble"] {
+	max-inline-size: min(86%, 330px);
+}
+:root[data-custom-style="classic-ios"] [data-slot="message-bubble"][data-og-side="in"][data-og-last="true"] { border-end-start-radius: 4px; }
+:root[data-custom-style="classic-ios"] [data-slot="message-bubble"][data-og-side="out"][data-og-last="true"] { border-end-end-radius: 4px; }
+:root[data-custom-style="classic-ios"] [data-slot="message-bubble"].bg-message-bubble-in {
+	color: #17171c;
+}
+:root[data-custom-style="classic-ios"] [data-og-bubble-tail] { width: 8px; height: 15px; }
+:root[data-custom-style="social"] [data-og-bubble-tail] { display: none; }
+:root[data-custom-style="social"] [data-slot="message-bubble"] {
+	border-radius: 19px;
+	padding: 10px 13px;
+}
+:root[data-custom-style="social"] [data-og-frame]:not([data-og-clone="true"]) [data-slot="message-bubble"] {
+	max-inline-size: min(91%, 326px);
+}
+:root[data-custom-style="social"] [data-slot="message-bubble"][data-og-side="in"][data-og-first="false"] { border-start-start-radius: 7px; }
+:root[data-custom-style="social"] [data-slot="message-bubble"][data-og-side="in"][data-og-last="false"] { border-end-start-radius: 7px; }
+:root[data-custom-style="social"] [data-slot="message-bubble"][data-og-side="out"][data-og-first="false"] { border-start-end-radius: 7px; }
+:root[data-custom-style="social"] [data-slot="message-bubble"][data-og-side="out"][data-og-last="false"] { border-end-end-radius: 7px; }
+:root[data-custom-style] [data-og-message-status] {
+	font-size: 10px;
+	line-height: 1.25;
+	margin-top: 1px;
+}
+:root[data-custom-style="social"] [data-og-message-row][data-og-side="in"] > [data-og-message-status] { margin-inline-start: 45px; }
+:root[data-custom-style="social"] [data-og-message-status] { opacity: .9; }
+
+/* Give an existing album preview a card presentation using only the cover
+ * and actual media badges already provided by the normal preview component. */
+:root[data-custom-style] [data-og-frame]:not([data-og-clone="true"]) [data-slot="album-preview"] {
+	inline-size: min(80%, 250px);
+	max-inline-size: 100%;
+	min-inline-size: 0;
+	aspect-ratio: 4 / 3;
+	border-radius: 16px;
+}
+:root[data-custom-style="social"] [data-og-frame]:not([data-og-clone="true"]) [data-slot="album-preview"] {
+	inline-size: min(82%, 268px);
+	border: 2px solid #302b35;
+	box-shadow: 0 3px 12px #0005;
+	aspect-ratio: 5 / 4;
+	border-radius: 18px;
+}
+:root[data-custom-style] [data-og-frame] [data-slot="album-preview"] [data-slot="album-preview-photo-badge"],
+:root[data-custom-style] [data-og-frame] [data-slot="album-preview"] [data-slot="album-preview-video-badge"] {
+	background: #17171cc9;
+}
+
+/* Inbox presentation, using the existing profile rows and real unread count.
+ * Classic is a flat list with circular portraits; Social is a denser card feed. */
+:root[data-custom-style="classic-ios"] [data-slot="conversations-scroller"] {
+	padding-inline: 12px;
+}
+:root[data-custom-style="classic-ios"] [data-slot="conversation-row"] [data-slot="item"] {
+	border: 0;
+	border-radius: 0;
+	border-bottom: 1px solid var(--border);
+	background: transparent;
+}
+:root[data-custom-style="classic-ios"] [data-slot="conversation-row"] [data-slot="item-media"] {
+	padding: 7px 9px 7px 2px;
+}
+:root[data-custom-style="classic-ios"] [data-slot="conversation-row"] [data-slot="avatar"],
+:root[data-custom-style="classic-ios"] [data-slot="conversation-row"] [data-slot="avatar"] > div {
+	width: 55px;
+	height: 55px;
+	border-radius: 50%;
+}
+:root[data-custom-style] [data-slot="conversation-row"] [data-slot="avatar"] :is(img, svg, div) {
+	border-radius: inherit;
+}
+:root[data-custom-style="classic-ios"] [data-slot="conversation-row"] [data-slot="item-description"].text-white {
+	color: var(--foreground);
+}
+:root[data-custom-style="classic-ios"] [data-slot="conversation-row"] [data-slot="profile-item-link"] {
+	padding-block: 9px;
+}
+:root[data-custom-style="social"] [data-slot="conversations-scroller"] {
+	padding-inline: 9px;
+}
+:root[data-custom-style="social"] [data-slot="conversation-row"] [data-slot="item"] {
+	border-radius: 16px;
+	border: 1px solid #28242e;
+	background: #19171e;
+}
+:root[data-custom-style="social"] [data-slot="conversation-row"] [data-slot="item-media"] {
+	padding: 10px;
+}
+:root[data-custom-style="social"] [data-slot="conversation-row"] [data-slot="avatar"],
+:root[data-custom-style="social"] [data-slot="conversation-row"] [data-slot="avatar"] > div {
+	width: 60px;
+	height: 60px;
+	border-radius: 50%;
+}
+:root[data-custom-style="social"] [data-slot="conversation-row"] [data-slot="profile-item-link"] {
+	padding-block: 10px;
+}
+:root[data-custom-style] [data-slot="conversation-row"] [data-slot="avatar"]::after {
+	border-radius: 50%;
+}
